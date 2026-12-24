@@ -66,6 +66,61 @@ def _keyword_category(title: str, notes: str) -> str:
     return best_cat
 
 
+def is_class_or_meeting(
+    transcript: list[dict[str, Any]],
+    slides: list[dict[str, Any]] | None = None,
+    model: str | None = None,
+) -> tuple[bool, str]:
+    """Decide if a recording is an actual class, workshop, lecture, or meeting worth keeping.
+
+    Returns (should_keep, short_reason).
+    """
+    text = " ".join((seg.get("text") or "").strip() for seg in transcript).strip()
+    ocr_text = " ".join(
+        (sl.get("ocr", {}).get("quick_text") or "").strip()
+        for sl in (slides or [])
+    ).strip()
+    words = text.split()
+
+    if len(words) < 12 and len(ocr_text.split()) < 10:
+        return False, "Too little spoken or slide content (likely silence or accidental recording)."
+
+    if not ensure_ollama_running(wait_sec=4.0):
+        # Offline fallback: keep anything with substantial speech/slides
+        return True, "Kept (Ollama offline for filtering)."
+
+    chosen = pick_model(model)
+    sample = f"Transcript excerpt ({len(words)} words total):\n{text[:1500]}"
+    if ocr_text:
+        sample += f"\n\nSlide OCR excerpt:\n{ocr_text[:500]}"
+
+    prompt = (
+        "Classify whether the following recording is worth turning into study/meeting notes.\n"
+        "Answer KEEP if it is a class, lecture, workshop, tutorial, training, presentation, or substantive meeting.\n"
+        "Answer DISCARD if it is random noise, music, lyrics, casual non-work chatter, silence, an ad, or entertainment/gaming.\n"
+        "Reply on ONE line strictly in the format:\n"
+        "KEEP: <3-8 word reason>\n"
+        "OR\n"
+        "DISCARD: <3-8 word reason>\n\n"
+        f"{sample}"
+    )
+    try:
+        r = requests.post(
+            f"{OLLAMA_BASE}/api/generate",
+            json={"model": chosen, "prompt": prompt, "stream": False, "options": {"temperature": 0.0, "num_ctx": 2048}},
+            timeout=30,
+        )
+        r.raise_for_status()
+        line = (r.json().get("response") or "").strip().splitlines()[0].strip()
+        if line.upper().startswith("DISCARD"):
+            reason = line.split(":", 1)[1].strip() if ":" in line else "Not a class or meeting"
+            return False, reason
+        reason = line.split(":", 1)[1].strip() if ":" in line else "Detected class/meeting content"
+        return True, reason
+    except Exception:
+        return True, "Kept (filter unavailable)."
+
+
 def classify_category(
     title: str,
     notes: str,

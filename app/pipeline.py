@@ -8,7 +8,7 @@ import sys
 from pathlib import Path
 from typing import Any, Callable
 
-from app.categories import classify_category
+from app.categories import build_combined_category_notes, classify_category, is_class_or_meeting
 from app.notes_generator import fmt_ts, generate_notes
 from app.slide_selector import filter_extracted_slides_dir
 
@@ -240,6 +240,8 @@ def process_session(
     whisper_model: str = "small",
     ollama_model: str | None = None,
     slide_interval: int = 5,
+    preset_category: str = "",
+    auto_filter: bool = True,
     log: Callable[[str], None] = print,
 ) -> dict[str, Any]:
     """Run full local pipeline: (optional slide extraction) -> OCR -> Whisper -> Ollama notes."""
@@ -276,28 +278,51 @@ def process_session(
     else:
         log("Step 3/4: No audio file found or file is empty; skipping transcription.")
 
-    # 4) Local Ollama structured notes
+    # Smart gatekeeper: only keep actual classes, workshops, lectures, or meetings
+    if auto_filter:
+        keep, reason = is_class_or_meeting(transcript, slides, model=ollama_model)
+        log(f"Content check: {'KEEP' if keep else 'DISCARD'} — {reason}")
+        if not keep:
+            import shutil
+            shutil.rmtree(session_dir, ignore_errors=True)
+            log("Discarded recording (not a class, workshop, or meeting).")
+            return {"id": session_dir.name, "discarded": True, "reason": reason}
+
+    # 4) Local Ollama structured notes (tailored to selected category/type if chosen)
+    clean_preset = (preset_category or "").strip()
+    extra = ""
+    if clean_preset and clean_preset.lower() != "auto":
+        if "workshop" in clean_preset.lower():
+            extra = "This is a hands-on Workshop — emphasize actionable steps, commands, configs, and practical takeaways."
+        elif "meeting" in clean_preset.lower():
+            extra = "This is a Meeting — emphasize key decisions, action items, owners, and open questions."
+        else:
+            extra = f"Focus area / subject: {clean_preset}. Preserve domain-specific terminology and equations accurately."
+
     log("Step 4/4: Generating structured study notes with local Ollama...")
-    note_res = generate_notes(title, transcript, slides, model=ollama_model)
+    note_res = generate_notes(title, transcript, slides, model=ollama_model, extra_instructions=extra)
     (session_dir / "notes.md").write_text(note_res["markdown"], encoding="utf-8")
     if note_res["ok"]:
         log(f"Notes generated using Ollama model: {note_res['model']}")
     else:
         log(f"Notes fell back to raw outline: {note_res['error']}")
 
-    # Auto-assign subject category for automatic clustering
-    existing_cats: list[str] = []
-    for p in session_dir.parent.iterdir():
-        if p.is_dir() and not p.name.startswith("_") and p != session_dir:
-            mp = p / "meta.json"
-            if mp.exists():
-                try:
-                    c = json.loads(mp.read_text(encoding="utf-8")).get("category")
-                    if c:
-                        existing_cats.append(c)
-                except Exception:
-                    pass
-    category = classify_category(title, note_res["markdown"], existing_cats, model=note_res["model"])
+    # Use pre-selected category if provided, otherwise auto-assign for clustering
+    if clean_preset and clean_preset.lower() != "auto":
+        category = clean_preset
+    else:
+        existing_cats: list[str] = []
+        for p in session_dir.parent.iterdir():
+            if p.is_dir() and not p.name.startswith("_") and p != session_dir:
+                mp = p / "meta.json"
+                if mp.exists():
+                    try:
+                        c = json.loads(mp.read_text(encoding="utf-8")).get("category")
+                        if c:
+                            existing_cats.append(c)
+                    except Exception:
+                        pass
+        category = classify_category(title, note_res["markdown"], existing_cats, model=note_res["model"])
 
     meta.update({
         "status": "done",
@@ -308,6 +333,9 @@ def process_session(
         "notes_ok": note_res["ok"],
     })
     meta_path.write_text(json.dumps(meta, indent=2, ensure_ascii=False), encoding="utf-8")
-    log(f"Category assigned: {category}")
+    # Automatically refresh the combined study guide for this category
+    from app.categories import slugify_category
+    build_combined_category_notes(session_dir.parent, slugify_category(category))
+    log(f"Category assigned & organized: {category}")
     log("Pipeline complete.")
     return load_session_data(session_dir)

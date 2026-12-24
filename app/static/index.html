@@ -95,6 +95,33 @@
     line-height: 1.5;
   }
 
+  .cat-select {
+    width: 100%;
+    height: 36px;
+    margin-bottom: 10px;
+    padding: 0 12px;
+    border-radius: 10px;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    color: var(--text);
+    font-family: inherit;
+    font-size: 13px;
+    cursor: pointer;
+    outline: none;
+  }
+  .cat-select:hover { border-color: rgba(255,255,255,0.18); }
+  .notice-box {
+    display: none;
+    width: 100%;
+    margin-bottom: 14px;
+    padding: 9px 12px;
+    border-radius: 10px;
+    background: rgba(245, 158, 11, 0.1);
+    border: 1px solid rgba(245, 158, 11, 0.28);
+    color: #fcd34d;
+    font-size: 12.5px;
+    text-align: left;
+  }
   .primary-btn {
     width: 100%;
     height: 48px;
@@ -557,6 +584,16 @@
 
     <!-- Idle Controls -->
     <div id="idleBox" style="width:100%;">
+      <div id="noticeBox" class="notice-box"></div>
+      <select id="catSelect" class="cat-select" title="Choose a category or let LocalClassNotes auto-organize">
+        <option value="auto">Category: Auto-detect</option>
+        <option value="Machine Learning">Machine Learning Lecture</option>
+        <option value="Workshop">Workshop (hands-on steps)</option>
+        <option value="Meeting">Meeting (decisions &amp; action items)</option>
+        <option value="Mathematics">Mathematics</option>
+        <option value="Computer Science">Computer Science</option>
+        <option value="Physics">Physics</option>
+      </select>
       <button class="primary-btn" onclick="startClass()">
         <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><circle cx="12" cy="12" r="8"/></svg>
         Start Class
@@ -566,7 +603,11 @@
           <input id="micChk" type="checkbox" />
           Include mic
         </label>
-        <button class="link-btn" onclick="document.getElementById('fileInput').click()">Import video / audio</button>
+        <label class="mic-toggle" title="Automatically skip recordings that aren't a class, workshop, or meeting">
+          <input id="filterChk" type="checkbox" checked />
+          Auto-filter
+        </label>
+        <button class="link-btn" onclick="document.getElementById('fileInput').click()">Import</button>
         <input id="fileInput" type="file" accept="video/*,audio/*" style="display:none" onchange="importFile(this)" />
       </div>
     </div>
@@ -833,14 +874,19 @@ async function openCombined(slug) {
 }
 
 async function startClass() {
+  document.getElementById('noticeBox').style.display = 'none';
+  const cat = document.getElementById('catSelect').value || 'auto';
   const now = new Date();
-  const title = `Class ${now.toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}, ${now.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })}`;
+  const labelPrefix = cat !== 'auto' ? cat : 'Class';
+  const title = `${labelPrefix} ${now.toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}, ${now.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })}`;
   const res = await fetch('/api/live/start', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
       title,
       capture_mic: document.getElementById('micChk').checked,
+      auto_filter: document.getElementById('filterChk').checked,
+      category: cat === 'auto' ? '' : cat,
       slide_interval: 2,
       lang: 'en',
       whisper_model: 'small',
@@ -926,6 +972,14 @@ async function poll() {
 
   clearInterval(pollTimer);
   pollTimer = null;
+  if (st.job?.discarded) {
+    setHomeMode('idle');
+    const nb = document.getElementById('noticeBox');
+    nb.textContent = `Skipped recording — ${st.job.discarded}`;
+    nb.style.display = 'block';
+    loadRecent();
+    return;
+  }
   if (st.job?.session_id) {
     openSession(st.job.session_id);
   } else {

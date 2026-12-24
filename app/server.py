@@ -48,6 +48,7 @@ class _State:
         self.job_session_id: str | None = None
         self.job_logs: list[str] = []
         self.job_error: str | None = None
+        self.job_discarded: str | None = None
 
     def append_log(self, line: str) -> None:
         ts = datetime.now().strftime("%H:%M:%S")
@@ -84,14 +85,17 @@ def _run_bg_process(
     whisper_model: str,
     ollama_model: str | None,
     slide_interval: int,
+    preset_category: str = "",
+    auto_filter: bool = True,
 ) -> None:
     with state.lock:
         state.job_running = True
         state.job_session_id = sid
         state.job_logs = []
         state.job_error = None
+        state.job_discarded = None
     try:
-        process_session(
+        res = process_session(
             session_dir=sdir,
             media_path=media_path,
             is_video=is_video,
@@ -100,8 +104,14 @@ def _run_bg_process(
             whisper_model=whisper_model,
             ollama_model=ollama_model,
             slide_interval=slide_interval,
+            preset_category=preset_category,
+            auto_filter=auto_filter,
             log=state.append_log,
         )
+        if isinstance(res, dict) and res.get("discarded"):
+            with state.lock:
+                state.job_session_id = None
+                state.job_discarded = res.get("reason") or "Not a class or meeting."
     except Exception as exc:
         with state.lock:
             state.job_error = str(exc)
@@ -148,6 +158,7 @@ def get_status() -> dict[str, Any]:
                 "session_id": state.job_session_id,
                 "logs": list(state.job_logs[-120:]),
                 "error": state.job_error,
+                "discarded": state.job_discarded,
             },
         }
 
@@ -160,6 +171,8 @@ class StartLiveRequest(BaseModel):
     lang: str = "en"
     whisper_model: str = "small"
     ollama_model: str | None = None
+    category: str = ""
+    auto_filter: bool = True
 
 
 @app.post("/api/live/start")
@@ -220,6 +233,8 @@ def live_stop() -> dict[str, Any]:
             "whisper_model": opts.get("whisper_model", "small"),
             "ollama_model": opts.get("ollama_model"),
             "slide_interval": int(opts.get("slide_interval", 4)),
+            "preset_category": opts.get("category", ""),
+            "auto_filter": bool(opts.get("auto_filter", True)),
         },
         daemon=True,
     )
