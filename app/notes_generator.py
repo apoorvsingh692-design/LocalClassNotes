@@ -124,7 +124,9 @@ def build_combined_context(
 
 
 def _normalize_latex(text: str) -> str:
-    """Normalize LaTeX delimiters to standard $...$ and $$...$$ for KaTeX."""
+    """Clean stray markdown wrappers and normalize LaTeX delimiters for KaTeX."""
+    # Never leave prose trapped inside ```markdown ... ``` fenced blocks
+    text = re.sub(r"```(?:markdown|md)\s*\n([\s\S]*?)```", lambda m: m.group(1).strip(), text)
     # Convert \[ ... \] -> $$ ... $$
     text = re.sub(r"\\\[\s*(.*?)\s*\\\]", lambda m: f"\n\n$$\n{m.group(1).strip()}\n$$\n\n", text, flags=re.S)
     # Convert \( ... \) -> $ ... $
@@ -169,14 +171,17 @@ def generate_notes(
 
     system_prompt = (
         "You are an expert educator and cognitive-science-informed note-taker. "
-        "Your notes help students actually UNDERSTAND and REMEMBER concepts long-term using: "
-        "chunking, elaborative interrogation (explaining WHY and HOW, not just WHAT), contrastive comparisons "
-        "(correct vs. incorrect), clear mental models/analogies, and active retrieval practice questions.\n"
+        "Your notes help students UNDERSTAND and REMEMBER concepts long-term using: "
+        "chunking, elaborative interrogation (explaining WHY and HOW, not just WHAT), contrastive comparisons, "
+        "clear mental models/analogies, and active retrieval practice questions.\n"
         "Fix obvious speech-to-text or OCR errors from context (e.g., 'cos function' -> 'cost function', "
         "'divisive term' -> 'derivative term', 'temp w' -> 'tmp_w'). Never copy OCR garbage.\n"
-        "MATH FORMATTING (strict): Write ALL inline math in single dollar signs like `$w$`, `$\\alpha$`, "
-        "`$J(w,b)$`, and ALL display equations on their own lines inside `$$` ... `$$`. "
-        "Never use `\\(` or `\\[` or plain broken ASCII fractions."
+        "STRICT FORMATTING RULES:\n"
+        "1. Write normal Markdown directly. NEVER wrap prose, headings, bullets, tables, or callouts inside ```markdown code fences.\n"
+        "2. Do NOT use ```code``` fences inside Markdown table cells.\n"
+        "3. Organize by TOPIC (not fake 'Slide 4 / Slide 5' headings). Only use real timestamps from the transcript.\n"
+        "4. Write ALL math in LaTeX: inline math in single dollar signs like $w$, $\\alpha$, $J(w,b)$, "
+        "and display equations on their own lines inside $$ ... $$. Do NOT wrap $...$ in backticks and do NOT write plain ASCII like `dJ(w,b)/dw`."
     )
 
     user_prompt = f"""Write memorable, crystal-clear, textbook-quality study notes for: **{title}**
@@ -188,24 +193,24 @@ Follow this exact structure:
 > **Core Idea (30-Second Summary):** 1–2 crisp sentences capturing the single big mental model of this lecture.
 
 ## Mental Model & Intuition
-- Explain the concept in plain English (Feynman style) — give the intuition or analogy the instructor used so the concept sticks.
-- 3–4 short bullets connecting the *why* behind the math/algorithm.
+- Plain-English (Feynman-style) intuition or analogy so the concept sticks.
+- 2–3 short bullets explaining the *why* behind the math or algorithm.
 
 ## Key Terms & Symbols
 | Symbol / Term | Plain-English Meaning | Why It Matters |
 |---|---|---|
-(cover every important symbol/term using clean `$...$` LaTeX in the first column)
+(cover every important symbol/term using clean $...$ LaTeX in the first column — NO backticks around $)
 
 ## Core Concepts & Derivations
-Organize into logical `###` subsections with `[MM:SS]` timestamps.
-- Put key equations in standalone `$$ ... $$` display blocks.
-- Right below every equation, explain **what each piece does** and **why it's there** (elaborative interrogation).
-- For code, pseudocode, or step-by-step algorithms, use clean fenced code blocks (` ``` `).
-- Whenever two ideas are contrasted (e.g., Assignment vs. Equality, or Correct vs. Incorrect implementation), use a concise Markdown comparison table!
-- Call out traps or subtle mistakes using a blockquote starting with `> **Watch Out:** ...`.
+Break into 3–5 logical **topic-based** `###` subsections with accurate `[MM:SS]` timestamps.
+- Put key equations in standalone `$$ ... $$` display blocks using proper LaTeX (`\\frac{{\\partial J(w, b)}}{{\\partial w}}`, etc.).
+- Right below every equation, explain **what each piece does** and **why it's there**.
+- Put actual code examples in normal standalone ```python blocks (NEVER inside a table cell).
+- For side-by-side comparisons (e.g. Assignment vs. Equality, Correct vs. Incorrect update), use a clean Markdown table with short inline text or inline code — NO fenced blocks inside cells.
+- Highlight traps or subtle mistakes using a blockquote: `> **Watch Out:** ...`.
 
-## Active Recall Quiz (Test Yourself Before Peeking)
-Write 4 high-value **why / how / what-if** questions (NOT trivial memorization). Format each one EXACTLY like this so the app turns it into a clickable reveal card:
+## Active Recall Quiz
+Write 4 high-value **why / how / what-if** questions. Format each EXACTLY like this:
 
 **Q1:** <question?>
 **A1:** <concise, clear answer>
@@ -214,14 +219,14 @@ Write 4 high-value **why / how / what-if** questions (NOT trivial memorization).
 **A2:** <concise, clear answer>
 
 ## One-Minute Cheat Sheet
-3–5 ultra-compact bullets a student can glance at right before an exam.
+3–5 ultra-compact bullets for fast exam review.
 
 ---
 SOURCE MATERIAL:
 {combined}
 ---
 
-Write the complete Markdown study notes now:"""
+Write the complete Markdown study notes now (raw Markdown only, no outer or inner ```markdown fences):"""
     if extra_instructions.strip():
         user_prompt += f"\n\nAdditional user focus: {extra_instructions.strip()}"
 
