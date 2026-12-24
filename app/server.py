@@ -22,6 +22,7 @@ from fastapi.responses import FileResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
+from app.categories import build_combined_category_notes, cluster_sessions
 from app.live_capture import LiveSessionRecorder
 from app.notes_generator import generate_notes, list_ollama_models
 from app.pipeline import load_session_data, process_session
@@ -284,12 +285,36 @@ async def import_media(
 def list_sessions() -> list[dict[str, Any]]:
     items = []
     for p in sorted(SESSIONS_DIR.iterdir(), reverse=True):
-        if not p.is_dir():
+        if not p.is_dir() or p.name.startswith("_"):
             continue
         meta_path = p / "meta.json"
         meta = json.loads(meta_path.read_text(encoding="utf-8")) if meta_path.exists() else {"title": p.name}
         items.append({"id": p.name, "meta": meta})
     return items
+
+
+@app.get("/api/categories")
+def get_categories() -> list[dict[str, Any]]:
+    return cluster_sessions(SESSIONS_DIR)
+
+
+@app.get("/api/categories/{slug}/notes")
+def get_combined_notes(slug: str) -> dict[str, Any]:
+    res = build_combined_category_notes(SESSIONS_DIR, slug)
+    if res is None:
+        raise HTTPException(status_code=404, detail="Category not found")
+    return res
+
+
+@app.get("/api/categories/{slug}/notes.md", response_class=PlainTextResponse)
+def download_combined_notes(slug: str) -> PlainTextResponse:
+    res = build_combined_category_notes(SESSIONS_DIR, slug)
+    if res is None:
+        raise HTTPException(status_code=404, detail="Category not found")
+    return PlainTextResponse(
+        content=res["notes"],
+        headers={"Content-Disposition": f'attachment; filename="{slug}_combined_notes.md"'},
+    )
 
 
 @app.get("/api/sessions/{sid}")

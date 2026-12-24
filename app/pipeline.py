@@ -8,6 +8,7 @@ import sys
 from pathlib import Path
 from typing import Any, Callable
 
+from app.categories import classify_category
 from app.notes_generator import fmt_ts, generate_notes
 from app.slide_selector import filter_extracted_slides_dir
 
@@ -284,13 +285,29 @@ def process_session(
     else:
         log(f"Notes fell back to raw outline: {note_res['error']}")
 
+    # Auto-assign subject category for automatic clustering
+    existing_cats: list[str] = []
+    for p in session_dir.parent.iterdir():
+        if p.is_dir() and not p.name.startswith("_") and p != session_dir:
+            mp = p / "meta.json"
+            if mp.exists():
+                try:
+                    c = json.loads(mp.read_text(encoding="utf-8")).get("category")
+                    if c:
+                        existing_cats.append(c)
+                except Exception:
+                    pass
+    category = classify_category(title, note_res["markdown"], existing_cats, model=note_res["model"])
+
     meta.update({
         "status": "done",
         "ollama_model": note_res["model"],
+        "category": category,
         "slide_count": len(slides),
         "segment_count": len(transcript),
         "notes_ok": note_res["ok"],
     })
     meta_path.write_text(json.dumps(meta, indent=2, ensure_ascii=False), encoding="utf-8")
+    log(f"Category assigned: {category}")
     log("Pipeline complete.")
     return load_session_data(session_dir)
