@@ -129,6 +129,8 @@ def _normalize_latex(text: str) -> str:
     text = re.sub(r"\\\[\s*(.*?)\s*\\\]", lambda m: f"\n\n$$\n{m.group(1).strip()}\n$$\n\n", text, flags=re.S)
     # Convert \( ... \) -> $ ... $
     text = re.sub(r"\\\(\s*(.*?)\s*\\\)", lambda m: f"${m.group(1).strip()}$", text, flags=re.S)
+    # Unwrap backticked inline math like `$w$` -> $w$ so KaTeX actually renders it
+    text = re.sub(r"`(\$[^`\n]+\$)`", r"\1", text)
     return text
 
 
