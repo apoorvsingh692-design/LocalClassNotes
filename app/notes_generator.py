@@ -1,0 +1,259 @@
+"""Generate cognitive-science-backed, Claude-quality study notes locally via Ollama.
+
+Design principles grounded in learning research:
+- Levels of Processing & Elaborative Interrogation (Craik & Lockhart; explain *why* & *how*)
+- Cornell Note-Taking Structure (summary + structured body + recall cues)
+- Retrieval Practice / Testing Effect (Roediger & Karpicke; active self-test Q&A)
+- Contrastive Learning & Cognitive Load Theory (tables, pitfalls, chunked sections)
+- Proper LaTeX math ($...$ and $$...$$) rendered locally offline by KaTeX
+"""
+from __future__ import annotations
+
+import os
+import re
+import subprocess
+import time
+from typing import Any
+
+import requests
+
+OLLAMA_BASE = os.environ.get("OLLAMA_HOST", "http://127.0.0.1:11434").rstrip("/")
+DEFAULT_MODEL = os.environ.get("OLLAMA_MODEL", "qwen2.5:7b")
+
+
+def fmt_ts(seconds: float | int | None) -> str:
+    s = max(0, int(seconds or 0))
+    h, rem = divmod(s, 3600)
+    m, sec = divmod(rem, 60)
+    return f"{h}:{m:02d}:{sec:02d}" if h else f"{m:02d}:{sec:02d}"
+
+
+def list_ollama_models(timeout: int = 3) -> list[str]:
+    try:
+        r = requests.get(f"{OLLAMA_BASE}/api/tags", timeout=timeout)
+        r.raise_for_status()
+        data = r.json()
+        return [m["name"] for m in data.get("models", []) if m.get("name")]
+    except Exception:
+        return []
+
+
+def ensure_ollama_running(wait_sec: float = 12.0) -> bool:
+    """If local Ollama server isn't responding, start `ollama serve` silently."""
+    if list_ollama_models(timeout=2):
+        return True
+    try:
+        kwargs: dict[str, Any] = {
+            "stdout": subprocess.DEVNULL,
+            "stderr": subprocess.DEVNULL,
+        }
+        if os.name == "nt":
+            kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+        subprocess.Popen(["ollama", "serve"], **kwargs)
+    except Exception:
+        return False
+
+    deadline = time.time() + wait_sec
+    while time.time() < deadline:
+        if list_ollama_models(timeout=2):
+            return True
+        time.sleep(0.5)
+    return False
+
+
+def pick_model(preferred: str | None = None) -> str:
+    models = list_ollama_models()
+    if preferred and (not models or preferred in models):
+        return preferred
+    if DEFAULT_MODEL in models:
+        return DEFAULT_MODEL
+    qwen = sorted([m for m in models if "qwen" in m.lower()], reverse=True)
+    if qwen:
+        return qwen[0]
+    if models:
+        return models[0]
+    return preferred or DEFAULT_MODEL
+
+
+def build_combined_context(
+    transcript: list[dict[str, Any]],
+    slides: list[dict[str, Any]],
+    max_chars: int = 20000,
+) -> str:
+    """Interleave OCR'd slide text with matching transcript segments by timestamp."""
+    parts: list[str] = []
+
+    if slides:
+        sorted_slides = sorted(slides, key=lambda x: x.get("timestamp_start", 0))
+        for i, sl in enumerate(sorted_slides):
+            t_start = sl.get("timestamp_start", 0)
+            t_next = (
+                sorted_slides[i + 1].get("timestamp_start", float("inf"))
+                if i + 1 < len(sorted_slides)
+                else float("inf")
+            )
+            ocr_text = (sl.get("ocr", {}).get("quick_text") or "").strip()
+            slide_id = sl.get("slide_id", i + 1)
+            header = f"\n### Slide {slide_id} [{fmt_ts(t_start)}]"
+            block = [header]
+            if ocr_text:
+                block.append(f"On-screen slide OCR (may contain minor OCR noise):\n{ocr_text[:900]}")
+            segs = [
+                seg for seg in transcript
+                if t_start - 2 <= seg.get("start", 0) < t_next
+            ]
+            if segs:
+                spoken = " ".join(
+                    f"[{fmt_ts(seg.get('start', 0))}] {(seg.get('text') or '').strip()}"
+                    for seg in segs
+                )
+                block.append(f"Tutor transcript:\n{spoken}")
+            parts.append("\n".join(block))
+    else:
+        for seg in transcript:
+            txt = (seg.get("text") or "").strip()
+            if txt:
+                parts.append(f"[{fmt_ts(seg.get('start', 0))}] {txt}")
+
+    combined = "\n".join(parts).strip()
+    if len(combined) > max_chars:
+        head = combined[: int(max_chars * 0.55)]
+        tail = combined[-int(max_chars * 0.4):]
+        combined = f"{head}\n\n[...middle content truncated for local model context...]\n\n{tail}"
+    return combined
+
+
+def _normalize_latex(text: str) -> str:
+    """Normalize LaTeX delimiters to standard $...$ and $$...$$ for KaTeX."""
+    # Convert \[ ... \] -> $$ ... $$
+    text = re.sub(r"\\\[\s*(.*?)\s*\\\]", lambda m: f"\n\n$$\n{m.group(1).strip()}\n$$\n\n", text, flags=re.S)
+    # Convert \( ... \) -> $ ... $
+    text = re.sub(r"\\\(\s*(.*?)\s*\\\)", lambda m: f"${m.group(1).strip()}$", text, flags=re.S)
+    return text
+
+
+def _fallback_notes(title: str, transcript: list[dict[str, Any]], slides: list[dict[str, Any]], reason: str) -> str:
+    lines = [
+        f"# {title}",
+        "",
+        f"> **Local AI notes unavailable:** {reason}. Click **Refresh** after Ollama is ready.",
+        "",
+        "## Raw Transcript & Slide Timeline",
+        "",
+    ]
+    ctx = build_combined_context(transcript, slides, max_chars=50000)
+    lines.append(ctx if ctx else "_No transcript or slide content captured yet._")
+    return "\n".join(lines)
+
+
+def generate_notes(
+    title: str,
+    transcript: list[dict[str, Any]],
+    slides: list[dict[str, Any]],
+    model: str | None = None,
+    extra_instructions: str = "",
+) -> dict[str, Any]:
+    """Call local Ollama API to generate cognitive-science-backed Markdown study notes with LaTeX."""
+    ensure_ollama_running()
+    chosen = pick_model(model)
+    combined = build_combined_context(transcript, slides)
+    if not combined:
+        return {
+            "model": chosen,
+            "ok": False,
+            "markdown": _fallback_notes(title, transcript, slides, "empty transcript and slides"),
+            "error": "No transcript or slide content available.",
+        }
+
+    system_prompt = (
+        "You are an expert educator and cognitive-science-informed note-taker. "
+        "Your notes help students actually UNDERSTAND and REMEMBER concepts long-term using: "
+        "chunking, elaborative interrogation (explaining WHY and HOW, not just WHAT), contrastive comparisons "
+        "(correct vs. incorrect), clear mental models/analogies, and active retrieval practice questions.\n"
+        "Fix obvious speech-to-text or OCR errors from context (e.g., 'cos function' -> 'cost function', "
+        "'divisive term' -> 'derivative term', 'temp w' -> 'tmp_w'). Never copy OCR garbage.\n"
+        "MATH FORMATTING (strict): Write ALL inline math in single dollar signs like `$w$`, `$\\alpha$`, "
+        "`$J(w,b)$`, and ALL display equations on their own lines inside `$$` ... `$$`. "
+        "Never use `\\(` or `\\[` or plain broken ASCII fractions."
+    )
+
+    user_prompt = f"""Write memorable, crystal-clear, textbook-quality study notes for: **{title}**
+
+Follow this exact structure:
+
+# {title}
+
+> **Core Idea (30-Second Summary):** 1–2 crisp sentences capturing the single big mental model of this lecture.
+
+## Mental Model & Intuition
+- Explain the concept in plain English (Feynman style) — give the intuition or analogy the instructor used so the concept sticks.
+- 3–4 short bullets connecting the *why* behind the math/algorithm.
+
+## Key Terms & Symbols
+| Symbol / Term | Plain-English Meaning | Why It Matters |
+|---|---|---|
+(cover every important symbol/term using clean `$...$` LaTeX in the first column)
+
+## Core Concepts & Derivations
+Organize into logical `###` subsections with `[MM:SS]` timestamps.
+- Put key equations in standalone `$$ ... $$` display blocks.
+- Right below every equation, explain **what each piece does** and **why it's there** (elaborative interrogation).
+- For code, pseudocode, or step-by-step algorithms, use clean fenced code blocks (` ``` `).
+- Whenever two ideas are contrasted (e.g., Assignment vs. Equality, or Correct vs. Incorrect implementation), use a concise Markdown comparison table!
+- Call out traps or subtle mistakes using a blockquote starting with `> **Watch Out:** ...`.
+
+## Active Recall Quiz (Test Yourself Before Peeking)
+Write 4 high-value **why / how / what-if** questions (NOT trivial memorization). Format each one EXACTLY like this so the app turns it into a clickable reveal card:
+
+**Q1:** <question?>
+**A1:** <concise, clear answer>
+
+**Q2:** <question?>
+**A2:** <concise, clear answer>
+
+## One-Minute Cheat Sheet
+3–5 ultra-compact bullets a student can glance at right before an exam.
+
+---
+SOURCE MATERIAL:
+{combined}
+---
+
+Write the complete Markdown study notes now:"""
+    if extra_instructions.strip():
+        user_prompt += f"\n\nAdditional user focus: {extra_instructions.strip()}"
+
+    try:
+        resp = requests.post(
+            f"{OLLAMA_BASE}/api/chat",
+            json={
+                "model": chosen,
+                "messages": [
+                    {"role": "system", "content": system_prompt},
+                    {"role": "user", "content": user_prompt},
+                ],
+                "stream": False,
+                "options": {
+                    "temperature": 0.25,
+                    "num_ctx": 8192,
+                },
+            },
+            timeout=300,
+        )
+        resp.raise_for_status()
+        text = ((resp.json().get("message") or {}).get("content") or "").strip()
+        if not text:
+            raise RuntimeError("Ollama returned an empty response")
+        text = re.sub(r"^```(?:markdown|md)?\s*", "", text)
+        text = re.sub(r"\s*```$", "", text).strip()
+        text = _normalize_latex(text)
+        if not text.startswith("#"):
+            text = f"# {title}\n\n{text}"
+        return {"model": chosen, "ok": True, "markdown": text, "error": None}
+    except Exception as exc:
+        return {
+            "model": chosen,
+            "ok": False,
+            "markdown": _fallback_notes(title, transcript, slides, str(exc)),
+            "error": str(exc),
+        }

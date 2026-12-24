@@ -1,0 +1,1 @@
+# LocalClassNotes glue package

@@ -1,0 +1,22 @@
+# LocalClassNotes runtime dependencies (Python 3.11–3.13, Windows)
+faster-whisper>=1.0
+av<19
+Pillow>=10.0
+numpy>=1.24
+PyMuPDF>=1.24
+ImageHash>=4.3
+pyyaml>=6.0
+rapidfuzz>=3.0
+requests>=2.31
+json-repair>=0.25
+rapidocr>=3.0
+opencv-python-headless>=4.8
+fastapi>=0.110
+uvicorn>=0.30
+python-multipart>=0.0.9
+mss>=9.0
+PyAudioWPatch>=0.2.12
+pywebview>=5.0
+
+# Optional: NVIDIA CUDA 12 acceleration for faster-whisper on Windows
+# pip install nvidia-cublas-cu12
