@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from app.categories import build_combined_category_notes, classify_category, is_class_or_meeting
-from app.notes_generator import fmt_ts, generate_notes, unload_ollama_models
+from app.notes_generator import fmt_ts, generate_notes, unload_ollama_models, generate_notes_hierarchical
 from app.slide_selector import filter_extracted_slides_dir
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
@@ -111,7 +111,7 @@ def run_slide_ocr(session_dir: Path, log: Callable[[str], None] = print) -> list
         # Build basic timestamps list from any jpgs present
         imgs = sorted(slides_dir.glob("*.jpg")) + sorted(slides_dir.glob("*.png"))
         ts_list = [
-            {"slide": i + 1, "filename": p.name, "first_ts": i * 10, "timestamp": i * 10}
+            {"slide": i + 1, "filename": p.name, "first_ts": 0, "timestamp": 0, "ts_unknown": True}
             for i, p in enumerate(imgs)
         ]
     else:
@@ -267,7 +267,7 @@ def process_session(
 
     # 3) Local Whisper transcription
     transcript: list[dict[str, Any]] = []
-    unload_ollama_models()  # free VRAM before Whisper
+    unload_ollama_models()  # free GPU VRAM before Whisper runs
     if media_path and media_path.exists() and media_path.stat().st_size > 1000:
         log(f"Step 3/4: Transcribing locally with faster-whisper ({whisper_model}, lang={lang})...")
         ok_tr = transcribe_media(media_path, session_dir, lang=lang, model=whisper_model, log=log)
@@ -279,16 +279,25 @@ def process_session(
     else:
         log("Step 3/4: No audio file found or file is empty; skipping transcription.")
 
-    # Problems the user must see. Nothing is ever deleted automatically.
-    warnings: list[str] = []
-    if media_path and media_path.exists() and not transcript:
-        warnings.append("No transcript was produced. The recording is kept; check FFmpeg/CUDA, then Reprocess.")
-
-    if auto_filter and transcript:
+    # Smart gatekeeper: only keep actual classes, workshops, lectures, or meetings
+    if auto_filter:
         keep, reason = is_class_or_meeting(transcript, slides, model=ollama_model)
         log(f"Content check: {'KEEP' if keep else 'DISCARD'} — {reason}")
         if not keep:
-            warnings.append(f"This may not be a class or meeting ({reason}). Delete it if you don't need it.")
+            from app.settings import TRASH_DIR
+            import shutil
+            from datetime import datetime
+            TRASH_DIR.mkdir(parents=True, exist_ok=True)
+            dest = TRASH_DIR / f"{session_dir.name}__{datetime.now().strftime('%H%M%S')}"
+            try:
+                shutil.move(str(session_dir), str(dest))
+                reason_file = dest / "discard_reason.txt"
+                reason_file.write_text(reason, encoding="utf-8")
+            except Exception as move_exc:
+                log(f"Trash move failed ({move_exc}); deleting instead.")
+                shutil.rmtree(session_dir, ignore_errors=True)
+            log(f"Moved to trash (recoverable): {reason}")
+            return {"id": session_dir.name, "discarded": True, "reason": reason}
 
     # 4) Local Ollama structured notes (tailored to selected category/type if chosen)
     clean_preset = (preset_category or "").strip()
@@ -302,7 +311,7 @@ def process_session(
             extra = f"Focus area / subject: {clean_preset}. Preserve domain-specific terminology and equations accurately."
 
     log("Step 4/4: Generating structured study notes with local Ollama...")
-    note_res = generate_notes(title, transcript, slides, model=ollama_model, extra_instructions=extra)
+    note_res = generate_notes_hierarchical(title, transcript, slides, model=ollama_model, extra_instructions=extra)
     (session_dir / "notes.md").write_text(note_res["markdown"], encoding="utf-8")
     if note_res["ok"]:
         log(f"Notes generated using Ollama model: {note_res['model']}")
@@ -333,7 +342,6 @@ def process_session(
         "slide_count": len(slides),
         "segment_count": len(transcript),
         "notes_ok": note_res["ok"],
-        "warnings": warnings,
     })
     meta_path.write_text(json.dumps(meta, indent=2, ensure_ascii=False), encoding="utf-8")
     # Automatically refresh the combined study guide for this category

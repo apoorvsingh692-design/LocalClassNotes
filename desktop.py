@@ -1,10 +1,9 @@
 """LocalClassNotes native desktop app (pywebview + embedded FastAPI server).
 
-Runs completely locally on D:\\LocalClassNotes with zero console/browser clutter.
+Fully portable: all paths derived from this file's directory.
 """
 from __future__ import annotations
 
-import os
 import socket
 import sys
 import threading
@@ -12,23 +11,12 @@ import time
 from pathlib import Path
 
 ROOT_DIR = Path(__file__).resolve().parent
-CACHE_DIR = ROOT_DIR / ".cache"
-
-# Pin all caches, temp files, and models to D: drive
-for sub in ("tmp", "pip", "huggingface", "huggingface/hub", "torch", "webview"):
-    (CACHE_DIR / sub).mkdir(parents=True, exist_ok=True)
-(ROOT_DIR / "sessions").mkdir(parents=True, exist_ok=True)
-
-os.environ["TMP"] = str(CACHE_DIR / "tmp")
-os.environ["TEMP"] = str(CACHE_DIR / "tmp")
-os.environ["PIP_CACHE_DIR"] = str(CACHE_DIR / "pip")
-os.environ["HF_HOME"] = str(CACHE_DIR / "huggingface")
-os.environ["HUGGINGFACE_HUB_CACHE"] = str(CACHE_DIR / "huggingface" / "hub")
-os.environ["TORCH_HOME"] = str(CACHE_DIR / "torch")
-os.environ["WEBVIEW2_USER_DATA_FOLDER"] = str(CACHE_DIR / "webview")
-os.environ["PYTHONUTF8"] = "1"
-
 sys.path.insert(0, str(ROOT_DIR))
+
+from app.settings import CACHE_DIR, pin_env_caches, ensure_dirs  # noqa: E402
+
+ensure_dirs()
+pin_env_caches()
 
 # pythonw.exe has no console: send output and crashes to a log file.
 if sys.stdout is None or sys.stderr is None:
@@ -71,9 +59,9 @@ def main() -> None:
     webview.create_window(
         title="LocalClassNotes",
         url=url,
-        width=920,
-        height=640,
-        min_size=(480, 420),
+        width=980,
+        height=700,
+        min_size=(520, 480),
         background_color="#0c0d10",
     )
     icon_path = ROOT_DIR / "app" / "static" / "logo.ico"
@@ -82,7 +70,7 @@ def main() -> None:
         storage_path=str(CACHE_DIR / "webview"),
         icon=str(icon_path) if icon_path.exists() else None,
     )
-    if state.recorder:  # window closed while recording: finalise audio and slides
+    if state.recorder:
         state.recorder.stop()
     server.should_exit = True
 

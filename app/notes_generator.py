@@ -18,7 +18,7 @@ from typing import Any
 import requests
 
 OLLAMA_BASE = os.environ.get("OLLAMA_HOST", "http://127.0.0.1:11434").rstrip("/")
-DEFAULT_MODEL = os.environ.get("OLLAMA_MODEL", "qwen2.5:3b")
+DEFAULT_MODEL = os.environ.get("OLLAMA_MODEL", "qwen2.5:7b")
 
 
 def fmt_ts(seconds: float | int | None) -> str:
@@ -75,11 +75,8 @@ def pick_model(preferred: str | None = None) -> str:
     return preferred or DEFAULT_MODEL
 
 
-CHUNK_CHARS = 10000
-
-
 def unload_ollama_models() -> None:
-    """Release GPU memory held by Ollama (best effort)."""
+    """Release GPU memory held by Ollama before Whisper runs (best effort)."""
     try:
         for m in requests.get(f"{OLLAMA_BASE}/api/ps", timeout=2).json().get("models", []):
             requests.post(f"{OLLAMA_BASE}/api/generate", json={"model": m["name"], "keep_alive": 0}, timeout=10)
@@ -87,53 +84,10 @@ def unload_ollama_models() -> None:
         pass
 
 
-def _split_text(text: str, size: int) -> list[str]:
-    """Split at line or word boundaries without dropping anything."""
-    chunks = []
-    while len(text) > size:
-        cut = text.rfind("\n", size // 2, size)
-        if cut < 0:
-            cut = text.rfind(" ", size // 2, size)
-        if cut < 0:
-            cut = size
-        chunks.append(text[:cut].strip())
-        text = text[cut:].strip()
-    return chunks + [text] if text else chunks
-
-
-def _condense(text: str, model: str, limit: int = 20000) -> str:
-    """Summarise a long lecture part by part so the middle is never cut."""
-    for _ in range(3):
-        if len(text) <= limit:
-            return text
-        parts = []
-        for chunk in _split_text(text, CHUNK_CHARS):
-            r = requests.post(
-                f"{OLLAMA_BASE}/api/generate",
-                json={
-                    "model": model,
-                    "prompt": "Condense this part of a lecture into terse factual bullets. Keep every concept, "
-                              "equation and [timestamp]. Use only this text.\n\n" + chunk,
-                    "stream": False,
-                    "options": {"temperature": 0.1, "num_ctx": 8192, "num_predict": 700},
-                },
-                timeout=300,
-            )
-            r.raise_for_status()
-            out = (r.json().get("response") or "").strip()
-            if not out:
-                raise RuntimeError("Ollama returned an empty part summary")
-            parts.append(out)
-        text = "\n\n".join(parts)
-    if len(text) > limit:
-        raise RuntimeError("Lecture too long to condense")
-    return text
-
-
 def build_combined_context(
     transcript: list[dict[str, Any]],
     slides: list[dict[str, Any]],
-    max_chars: int | None = None,
+    max_chars: int = 24000,
 ) -> str:
     """Interleave OCR'd slide text with matching transcript segments by timestamp."""
     parts: list[str] = []
@@ -171,7 +125,7 @@ def build_combined_context(
                 parts.append(f"[{fmt_ts(seg.get('start', 0))}] {txt}")
 
     combined = "\n".join(parts).strip()
-    if max_chars and len(combined) > max_chars:
+    if len(combined) > max_chars:
         head = combined[: int(max_chars * 0.55)]
         tail = combined[-int(max_chars * 0.4):]
         combined = f"{head}\n\n[...middle content truncated for local model context...]\n\n{tail}"
@@ -200,7 +154,7 @@ def _fallback_notes(title: str, transcript: list[dict[str, Any]], slides: list[d
         "## Raw Transcript & Slide Timeline",
         "",
     ]
-    ctx = build_combined_context(transcript, slides)
+    ctx = build_combined_context(transcript, slides, max_chars=50000)
     lines.append(ctx if ctx else "_No transcript or slide content captured yet._")
     return "\n".join(lines)
 
@@ -286,8 +240,6 @@ Write the complete Markdown study notes now (raw Markdown only, no outer or inne
         user_prompt += f"\n\nAdditional user focus: {extra_instructions.strip()}"
 
     try:
-        if len(combined) > 20000:
-            user_prompt = user_prompt.replace(combined, _condense(combined, chosen))
         resp = requests.post(
             f"{OLLAMA_BASE}/api/chat",
             json={
@@ -321,3 +273,104 @@ Write the complete Markdown study notes now (raw Markdown only, no outer or inne
             "markdown": _fallback_notes(title, transcript, slides, str(exc)),
             "error": str(exc),
         }
+
+
+def extract_anki_cards(markdown: str) -> list[dict[str, str]]:
+    """Parse Active Recall Q/A pairs from notes markdown into Anki-friendly cards."""
+    import re
+    cards: list[dict[str, str]] = []
+    # **Q1:** ... **A1:** ...
+    pattern = re.compile(
+        r"\*\*Q(\d+):\*\*\s*(.+?)\s*\*\*A\1:\*\*\s*(.+?)(?=\n\s*\*\*Q\d+:|\n## |\Z)",
+        re.S | re.I,
+    )
+    for m in pattern.finditer(markdown or ""):
+        q = re.sub(r"\s+", " ", m.group(2)).strip()
+        a = re.sub(r"\s+", " ", m.group(3)).strip()
+        if q and a:
+            cards.append({"front": q, "back": a, "tags": "LocalClassNotes"})
+    return cards
+
+
+def notes_to_anki_tsv(markdown: str) -> str:
+    """Tab-separated Anki import (Basic note type: Front, Back, Tags)."""
+    lines = []
+    for c in extract_anki_cards(markdown):
+        front = c["front"].replace("\t", " ").replace("\n", "<br>")
+        back = c["back"].replace("\t", " ").replace("\n", "<br>")
+        lines.append(f"{front}\t{back}\t{c['tags']}")
+    return "\n".join(lines) + ("\n" if lines else "")
+
+
+def _summarize_chunk(title: str, chunk: str, model: str, part: int, total: int) -> str:
+    """Map step: summarize one time-slice of the lecture."""
+    prompt = (
+        f"Summarize part {part}/{total} of the lecture \"{title}\" for study notes.\n"
+        "Extract: key claims, definitions, equations (LaTeX $...$ / $$...$$), pitfalls, and 1-2 quiz Q/A.\n"
+        "Be concise. Raw Markdown only.\n\n"
+        f"{chunk[:6000]}"
+    )
+    try:
+        resp = requests.post(
+            f"{OLLAMA_BASE}/api/chat",
+            json={
+                "model": model,
+                "messages": [
+                    {"role": "system", "content": "You are a precise lecture note assistant."},
+                    {"role": "user", "content": prompt},
+                ],
+                "stream": False,
+                "options": {"temperature": 0.2, "num_ctx": 4096},
+            },
+            timeout=180,
+        )
+        resp.raise_for_status()
+        return ((resp.json().get("message") or {}).get("content") or "").strip()
+    except Exception as exc:
+        return f"(Part {part} summary failed: {exc})"
+
+
+def generate_notes_hierarchical(
+    title: str,
+    transcript: list[dict[str, Any]],
+    slides: list[dict[str, Any]],
+    model: str | None = None,
+    extra_instructions: str = "",
+    chunk_chars: int = 12000,
+) -> dict[str, Any]:
+    """For long lectures: map-reduce summaries then final structured notes."""
+    ensure_ollama_running()
+    chosen = pick_model(model)
+    combined = build_combined_context(transcript, slides, max_chars=200000)
+    if len(combined) <= 22000:
+        return generate_notes(title, transcript, slides, model=chosen, extra_instructions=extra_instructions)
+
+    parts: list[str] = []
+    buf: list[str] = []
+    size = 0
+    for line in combined.splitlines(keepends=True):
+        if size + len(line) > chunk_chars and buf:
+            parts.append("".join(buf))
+            buf = [line]
+            size = len(line)
+        else:
+            buf.append(line)
+            size += len(line)
+    if buf:
+        parts.append("".join(buf))
+    if len(parts) < 2:
+        return generate_notes(title, transcript, slides, model=chosen, extra_instructions=extra_instructions)
+
+    partials = []
+    for i, part in enumerate(parts, 1):
+        partials.append(_summarize_chunk(title, part, chosen, i, len(parts)))
+    merged_parts = []
+    for i, s in enumerate(partials, 1):
+        merged_parts.append("### Part %d summary\n%s" % (i, s))
+    merged_context = "\n\n---\n\n".join(merged_parts)
+    fake_tr = [{"start": 0, "text": merged_context[:50000]}]
+    extra = (extra_instructions + "\n" if extra_instructions else "") + (
+        "Source material is pre-summarized parts of a long lecture. "
+        "Synthesize into ONE coherent study note set; dedupe repeated points."
+    )
+    return generate_notes(title, fake_tr, [], model=chosen, extra_instructions=extra)

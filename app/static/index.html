@@ -569,6 +569,44 @@
     border-radius: 10px;
     box-shadow: 0 24px 60px rgba(0,0,0,0.6);
   }
+
+  .rec-actions { display: flex; flex-wrap: wrap; gap: 8px; width: 100%; justify-content: center; }
+  .sec-btn {
+    height: 40px; padding: 0 14px; border-radius: 10px;
+    background: var(--surface); border: 1px solid var(--border);
+    font-size: 13px; font-weight: 500; color: var(--text);
+  }
+  .sec-btn:hover { background: var(--surface-hover); }
+  .sec-btn.danger { color: #fca5a5; border-color: rgba(239,68,68,0.35); }
+  .health-bar {
+    width: 100%; margin-bottom: 12px; padding: 8px 12px; border-radius: 10px;
+    background: var(--surface); border: 1px solid var(--border);
+    font-size: 12px; color: var(--muted); text-align: left; display: none;
+  }
+  .health-bar.warn { display: block; color: #fcd34d; border-color: rgba(245,158,11,0.3); background: rgba(245,158,11,0.08); }
+  .health-bar.ok { display: block; color: #86efac; border-color: rgba(34,197,94,0.25); background: rgba(34,197,94,0.08); }
+  .search-row { width: 100%; margin-top: 12px; display: flex; gap: 8px; }
+  .search-row input {
+    flex: 1; height: 36px; border-radius: 10px; border: 1px solid var(--border);
+    background: var(--surface); color: var(--text); padding: 0 12px; font-size: 13px; outline: none;
+  }
+  .adv-row { width: 100%; display: flex; gap: 8px; margin-bottom: 10px; flex-wrap: wrap; }
+  .adv-row select {
+    flex: 1; min-width: 120px; height: 34px; border-radius: 10px; border: 1px solid var(--border);
+    background: var(--surface); color: var(--text); font-size: 12.5px; padding: 0 8px;
+  }
+  .thumb-preview {
+    width: 100%; max-height: 120px; object-fit: contain; border-radius: 8px;
+    border: 1px solid var(--border); background: #000; display: none; margin-top: 4px;
+  }
+  .export-menu { display: flex; gap: 6px; flex-wrap: wrap; }
+  .notes-edit {
+    width: 100%; min-height: 420px; background: #0a0b0e; color: var(--text);
+    border: 1px solid var(--border); border-radius: 12px; padding: 14px;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 13px; line-height: 1.5;
+  }
+  .proc-actions { margin-top: 8px; }
+
 </style>
 </head>
 <body>
@@ -584,6 +622,7 @@
 
     <!-- Idle Controls -->
     <div id="idleBox" style="width:100%;">
+      <div id="healthBar" class="health-bar"></div>
       <div id="noticeBox" class="notice-box"></div>
       <select id="catSelect" class="cat-select" title="Choose a category or let LocalClassNotes auto-organize">
         <option value="auto">Category: Auto-detect</option>
@@ -594,33 +633,49 @@
         <option value="Computer Science">Computer Science</option>
         <option value="Physics">Physics</option>
       </select>
+      <div class="adv-row">
+        <select id="monitorSelect" title="Capture monitor"></select>
+        <select id="presetSelect" title="Slide detector preset">
+          <option value="auto">Preset: Auto</option>
+          <option value="whiteboard">Whiteboard</option>
+          <option value="ppt_dark">Dark slides / blackboard</option>
+          <option value="shared_doc">Shared document</option>
+        </select>
+      </div>
       <button class="primary-btn" onclick="startClass()">
         <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><circle cx="12" cy="12" r="8"/></svg>
         Start Class
       </button>
       <div class="home-options">
-        <select id="langSelect" class="cat-select" title="Lecture language">
-          <option value="en">English</option>
-          <option value="auto">Auto-detect language</option>
-        </select>
         <label class="mic-toggle">
           <input id="micChk" type="checkbox" />
           Include mic
         </label>
-        <label class="mic-toggle" title="Warn about recordings that don't look like a class or meeting">
+        <label class="mic-toggle" title="Automatically skip recordings that aren't a class, workshop, or meeting">
           <input id="filterChk" type="checkbox" checked />
           Auto-filter
         </label>
         <button class="link-btn" onclick="document.getElementById('fileInput').click()">Import</button>
         <input id="fileInput" type="file" accept="video/*,audio/*" style="display:none" onchange="importFile(this)" />
       </div>
+      <div class="search-row">
+        <input id="searchQ" placeholder="Search notes &amp; transcripts…" onkeydown="if(event.key==='Enter')runSearch()" />
+        <button class="sec-btn" onclick="runSearch()">Search</button>
+      </div>
+      <div id="searchResults" class="recent-list" style="margin-top:8px;"></div>
     </div>
 
     <!-- Recording State -->
     <div id="recBox">
-      <div class="rec-pill"><span class="rec-dot"></span> Recording class</div>
+      <div class="rec-pill" id="recPill"><span class="rec-dot"></span> <span id="recPillText">Recording class</span></div>
       <div id="recTimer" class="rec-timer">00:00</div>
       <div id="recMeta" class="rec-meta">Waiting for first final slide…</div>
+      <img id="recThumb" class="thumb-preview" alt="Last slide" />
+      <div class="rec-actions">
+        <button class="sec-btn" id="pauseBtn" onclick="togglePause()">Pause</button>
+        <button class="sec-btn" onclick="snapNow()">Snap slide</button>
+        <button class="sec-btn danger" onclick="discardRec()">Discard</button>
+      </div>
       <button class="primary-btn stop-btn" onclick="stopClass()">Stop &amp; Create Notes</button>
     </div>
 
@@ -629,6 +684,9 @@
       <div class="spinner"></div>
       <div id="procLabel" class="proc-label">Creating notes…</div>
       <div id="procSub" class="proc-sub">Running locally on your laptop</div>
+      <div class="proc-actions">
+        <button class="sec-btn danger" onclick="cancelJob()">Cancel processing</button>
+      </div>
     </div>
 
     <!-- Recent Sessions -->
@@ -653,10 +711,11 @@
       <button class="tab" data-tab="transcript" onclick="switchTab('transcript')">Transcript</button>
     </div>
 
-    <div class="topbar-right">
-      <button class="export-btn session-only" onclick="reprocess()">Reprocess</button>
-      <button class="export-btn session-only" onclick="deleteSession()">Delete</button>
+    <div class="topbar-right export-menu">
       <button class="export-btn" onclick="exportMd()">Export .md</button>
+      <button class="export-btn" onclick="exportAnki()" title="Anki TSV from Active Recall">Anki</button>
+      <button class="export-btn" onclick="toggleEditNotes()">Edit</button>
+      <button class="export-btn" onclick="regenNotes()">Regen</button>
     </div>
   </header>
 
@@ -875,7 +934,6 @@ async function openCombined(slug) {
   document.getElementById('tabSlides').innerHTML = '<div class="empty-tab" style="grid-column:1/-1;">Open an individual class to browse its slides.</div>';
   document.getElementById('tabTranscript').innerHTML = '<div class="empty-tab">Open an individual class to read its full transcript.</div>';
   document.querySelector('.tabs').style.visibility = 'hidden';
-  document.querySelectorAll('.session-only').forEach(b => b.style.display = 'none');
   switchTab('notes');
   showScreen('sessionScreen');
 }
@@ -895,8 +953,10 @@ async function startClass() {
       auto_filter: document.getElementById('filterChk').checked,
       category: cat === 'auto' ? '' : cat,
       slide_interval: 2,
-      lang: document.getElementById('langSelect').value,
+      lang: 'en',
       whisper_model: 'small',
+      monitor_index: parseInt(document.getElementById('monitorSelect').value || '1', 10),
+      slide_preset: document.getElementById('presetSelect').value || 'auto',
     }),
   });
   if (!res.ok) { alert((await res.json()).detail || 'Could not start recording'); return; }
@@ -920,10 +980,7 @@ async function importFile(input) {
   const fd = new FormData();
   fd.append('file', f);
   fd.append('title', title);
-  fd.append('lang', document.getElementById('langSelect').value);
-  const cat = document.getElementById('catSelect').value;
-  fd.append('category', cat === 'auto' ? '' : cat);
-  fd.append('auto_filter', document.getElementById('filterChk').checked);
+  fd.append('lang', 'en');
   fd.append('whisper_model', 'small');
   fd.append('slide_interval', '5');
   input.value = '';
@@ -959,13 +1016,25 @@ function prettyStep(line) {
 
 async function poll() {
   const st = await (await fetch('/api/status')).json();
+  try {
+    const thumb = document.getElementById('recThumb');
+    if (thumb && st.recording && st.recording.last_slide && st.active_session_id) {
+      thumb.style.display = 'block';
+      thumb.src = '/api/sessions/' + encodeURIComponent(st.active_session_id) + '/slides/' + encodeURIComponent(st.recording.last_slide) + '?t=' + Date.now();
+    }
+    if (document.getElementById('pauseBtn') && st.recording) {
+      document.getElementById('pauseBtn').textContent = st.recording.paused ? 'Resume' : 'Pause';
+      const pt = document.getElementById('recPillText');
+      if (pt) pt.textContent = st.recording.paused ? 'Paused' : 'Recording class';
+    }
+  } catch (_) {}
   const rec = st.recording || {};
 
   if (rec.running) {
     setHomeMode('rec');
     document.getElementById('recTimer').textContent = fmtTs(rec.elapsed_sec);
     const n = rec.slide_count || 0;
-    document.getElementById('recMeta').textContent = rec.error ? rec.error :
+    document.getElementById('recMeta').textContent =
       n === 0 ? 'Waiting for first final slide…' : `${n} final slide${n === 1 ? '' : 's'} saved`;
     return;
   }
@@ -982,9 +1051,11 @@ async function poll() {
 
   clearInterval(pollTimer);
   pollTimer = null;
-  if (st.job?.error) {
+  if (st.job?.discarded) {
     setHomeMode('idle');
-    showNotice(`Processing failed: ${st.job.error}. Your files are kept.`);
+    const nb = document.getElementById('noticeBox');
+    nb.textContent = `Skipped recording — ${st.job.discarded}`;
+    nb.style.display = 'block';
     loadRecent();
     return;
   }
@@ -1000,13 +1071,13 @@ async function openSession(sid) {
   const res = await fetch(`/api/sessions/${encodeURIComponent(sid)}`);
   if (!res.ok) return;
   currentSession = await res.json();
+  currentSession.id = sid;
+  currentSession._rawNotes = currentSession.notes || '';
   document.getElementById('sessionName').textContent = currentSession.meta?.title || sid;
 
   // Notes
   const notesEl = document.getElementById('tabNotes');
-  notesEl.innerHTML = (currentSession.meta?.warnings || []).map(w => `<blockquote><p>${esc(w)}</p></blockquote>`).join('')
-    + renderMd(currentSession.notes);
-  document.querySelectorAll('.session-only').forEach(b => b.style.display = '');
+  notesEl.innerHTML = renderMd(currentSession.notes);
   renderMathIn(notesEl);
 
   // Slides
@@ -1061,31 +1132,120 @@ function exportMd() {
   window.location.href = `/api/sessions/${encodeURIComponent(currentSession.id)}/notes.md`;
 }
 
-function showNotice(text) {
-  const nb = document.getElementById('noticeBox');
-  nb.textContent = text;
-  nb.style.display = 'block';
+
+async function loadHealth() {
+  try {
+    const h = await (await fetch('/api/health')).json();
+    const bar = document.getElementById('healthBar');
+    if (!bar) return;
+    const monSel = document.getElementById('monitorSelect');
+    if (monSel && h.monitors) {
+      monSel.innerHTML = h.monitors.map(m =>
+        `<option value="${m.index}">${esc(m.label || ('Monitor ' + m.index))}</option>`
+      ).join('');
+      monSel.value = String(h.settings?.monitor_index || 1);
+    }
+    if (h.settings?.capture_mic) document.getElementById('micChk').checked = true;
+    if (h.settings?.auto_filter === false) document.getElementById('filterChk').checked = false;
+    if (h.settings?.slide_preset) {
+      const ps = document.getElementById('presetSelect');
+      if (ps) ps.value = h.settings.slide_preset;
+    }
+    if (h.missing && h.missing.length) {
+      bar.className = 'health-bar warn';
+      bar.textContent = h.missing.join(' · ');
+    } else {
+      bar.className = 'health-bar ok';
+      bar.textContent = `Ready · Ollama: ${(h.ollama_models||[]).slice(0,2).join(', ') || 'n/a'} · ffmpeg ${h.ffmpeg ? 'ok' : 'missing'}`;
+    }
+  } catch (e) {
+    const bar = document.getElementById('healthBar');
+    if (bar) { bar.className = 'health-bar warn'; bar.textContent = 'Could not reach local API'; }
+  }
 }
 
-async function reprocess() {
-  const res = await fetch(`/api/sessions/${encodeURIComponent(currentSession.id)}/process`, { method: 'POST' });
-  if (!res.ok) { alert((await res.json()).detail); return; }
-  goHome();
-  setHomeMode('proc');
-  startPolling();
+async function togglePause() {
+  const st = await (await fetch('/api/status')).json();
+  const paused = st.recording?.paused;
+  await fetch(paused ? '/api/live/resume' : '/api/live/pause', { method: 'POST' });
+  document.getElementById('pauseBtn').textContent = paused ? 'Pause' : 'Resume';
+  document.getElementById('recPillText').textContent = paused ? 'Recording class' : 'Paused';
 }
 
-async function deleteSession() {
-  if (!confirm('Delete this class, including its recording?')) return;
-  const res = await fetch(`/api/sessions/${encodeURIComponent(currentSession.id)}`, { method: 'DELETE' });
-  if (!res.ok) { alert((await res.json()).detail); return; }
-  goHome();
+async function snapNow() { await fetch('/api/live/snapshot', { method: 'POST' }); }
+
+async function discardRec() {
+  if (!confirm('Discard this recording without creating notes?')) return;
+  await fetch('/api/live/discard', { method: 'POST' });
+  setHomeMode('idle');
+  loadRecent();
 }
 
+async function cancelJob() {
+  await fetch('/api/job/cancel', { method: 'POST' });
+  document.getElementById('procSub').textContent = 'Cancel requested…';
+}
+
+async function runSearch() {
+  const q = document.getElementById('searchQ').value.trim();
+  const box = document.getElementById('searchResults');
+  if (!q) { box.innerHTML = ''; return; }
+  const hits = await (await fetch('/api/search?q=' + encodeURIComponent(q))).json();
+  if (!hits.length) { box.innerHTML = '<div class="recent-meta" style="padding:8px;">No matches</div>'; return; }
+  box.innerHTML = hits.map(h =>
+    `<button class="recent-item" onclick="openSession('${esc(h.id)}')">
+      <span class="recent-title">${esc(h.meta?.title || h.id)}</span>
+      <span class="recent-meta">${esc(h.snippet || '')}</span>
+    </button>`
+  ).join('');
+}
+
+function exportAnki() {
+  if (!currentSession?.id) return;
+  window.location.href = `/api/sessions/${encodeURIComponent(currentSession.id)}/anki.tsv`;
+}
+
+let editingNotes = false;
+function toggleEditNotes() {
+  if (!currentSession?.id) return;
+  const el = document.getElementById('tabNotes');
+  editingNotes = true;
+  const md = currentSession._rawNotes || '';
+  el.innerHTML = `<textarea class="notes-edit" id="notesEditor"></textarea>
+    <div style="margin-top:10px;display:flex;gap:8px;">
+      <button class="export-btn" onclick="saveEditedNotes()">Save</button>
+      <button class="export-btn" onclick="editingNotes=false;openSession(currentSession.id)">Cancel</button>
+    </div>`;
+  document.getElementById('notesEditor').value = md;
+}
+
+async function saveEditedNotes() {
+  const md = document.getElementById('notesEditor').value;
+  await fetch(`/api/sessions/${encodeURIComponent(currentSession.id)}/notes`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ markdown: md }),
+  });
+  editingNotes = false;
+  openSession(currentSession.id);
+}
+
+async function regenNotes() {
+  if (!currentSession?.id) return;
+  const extra = prompt('Optional focus for regeneration:', '') || '';
+  document.getElementById('tabNotes').innerHTML = '<div class="empty-tab">Regenerating notes locally…</div>';
+  const res = await fetch(`/api/sessions/${encodeURIComponent(currentSession.id)}/regenerate-notes`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ extra_instructions: extra }),
+  });
+  if (!res.ok) { alert('Regen failed'); return; }
+  openSession(currentSession.id);
+}
+
+
+loadHealth();
 loadRecent();
-fetch('/api/health').then(r => r.json()).then(h => {
-  if (!h.ffmpeg) showNotice('FFmpeg not found: transcription will fail until you install it.');
-});
 </script>
 </body>
 </html>
