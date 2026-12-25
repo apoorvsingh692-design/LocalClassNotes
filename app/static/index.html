@@ -607,6 +607,23 @@
   }
   .proc-actions { margin-top: 8px; }
 
+
+  /* Theme: blue slate with one highlighter colour, used for the main action and the current line */
+  :root { --bg:#111a2b; --surface:#1a2539; --surface-hover:#243250; --border:#2e3d5c; --text:#e8edf7; --muted:#99a7c2; --accent:#f2d45c; --accent-hover:#ffe57a; --radius:8px; }
+  html, body { font-family:"Segoe UI Variable Text","Segoe UI",system-ui,sans-serif; }
+  .app-title { font-family:Bahnschrift,"Segoe UI",sans-serif; font-weight:600; font-size:2rem; }
+  .primary-btn, .primary-btn:hover { color:#111a2b; box-shadow:none; }
+  button:focus-visible, input:focus-visible, select:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
+  #tabReplay { max-width:1040px; margin:0 auto; }
+  #player { position:sticky; top:0; z-index:2; width:100%; color-scheme:dark; background:var(--bg); padding:8px 0; }
+  .moment { display:grid; grid-template-columns:minmax(0,1.1fr) minmax(0,1fr); gap:24px; padding:24px 0; border-bottom:1px solid var(--border); }
+  .moment img { width:100%; border-radius:4px; cursor:zoom-in; position:sticky; top:76px; }
+  .line { display:flex; gap:12px; width:100%; text-align:left; padding:6px 8px; line-height:1.55; border-left:3px solid transparent; }
+  .line:hover { background:var(--surface); }
+  .line.now { border-color:var(--accent); background:var(--surface-hover); }
+  .line time, .quiet { color:var(--muted); font-variant-numeric:tabular-nums; }
+  @media (max-width:700px) { .moment { grid-template-columns:1fr; } .moment img { position:static; } }
+  @media (prefers-reduced-motion:reduce) { * { animation:none !important; transition:none !important; } }
 </style>
 </head>
 <body>
@@ -707,6 +724,7 @@
 
     <div class="tabs">
       <button class="tab active" data-tab="notes" onclick="switchTab('notes')">Notes</button>
+      <button class="tab" data-tab="replay" onclick="switchTab('replay')">Replay</button>
       <button class="tab" data-tab="slides" onclick="switchTab('slides')">Slides</button>
       <button class="tab" data-tab="transcript" onclick="switchTab('transcript')">Transcript</button>
     </div>
@@ -721,6 +739,7 @@
 
   <main class="content">
     <div id="tabNotes" class="notes-wrap"></div>
+    <div id="tabReplay" style="display:none;"></div>
     <div id="tabSlides" class="slides-grid" style="display:none;"></div>
     <div id="tabTranscript" class="tr-wrap" style="display:none;"></div>
   </main>
@@ -1114,9 +1133,48 @@ async function openSession(sid) {
 function switchTab(name) {
   document.querySelectorAll('.tab').forEach(t => t.classList.toggle('active', t.dataset.tab === name));
   document.getElementById('tabNotes').style.display = name === 'notes' ? 'block' : 'none';
+  document.getElementById('tabReplay').style.display = name === 'replay' ? 'block' : 'none';
+  if (name === 'replay') buildReplay();
+  else document.getElementById('player')?.pause();
   document.getElementById('tabSlides').style.display = name === 'slides' ? 'grid' : 'none';
   document.getElementById('tabTranscript').style.display = name === 'transcript' ? 'flex' : 'none';
 }
+
+function buildReplay() {
+  const el = document.getElementById('tabReplay');
+  const s = currentSession;
+  if (!s?.id || el.dataset.sid === s.id) return;
+  el.dataset.sid = s.id;
+  const base = `/api/sessions/${encodeURIComponent(s.id)}`;
+  const slides = [...(s.slides || [])].sort((a, b) => a.timestamp_start - b.timestamp_start);
+  const groups = slides.length ? slides.map(x => ({ slide: x, lines: [] })) : [{ lines: [] }];
+  for (const seg of s.transcript || []) {
+    let i = groups.length - 1;
+    while (i > 0 && groups[i].slide.timestamp_start > seg.start) i--;
+    groups[i].lines.push(seg);
+  }
+  el.innerHTML = `<audio id="player" controls preload="metadata" src="${base}/audio"></audio>` + groups.map(g => `
+    <article class="moment">
+      <div>${g.slide ? `<img loading="lazy" alt="Slide at ${fmtTs(g.slide.timestamp_start)}" src="${base}/slides/${encodeURIComponent(g.slide.filename)}" onclick="openLightbox(this.src)">` : ''}</div>
+      <div>${g.lines.map(l => `<button class="line" data-t="${Number(l.start)}"><time>${fmtTs(l.start)}</time>${esc(l.text)}</button>`).join('') || '<p class="quiet">Nothing was said on this slide.</p>'}</div>
+    </article>`).join('');
+  const player = document.getElementById('player');
+  const lines = [...el.querySelectorAll('.line')];
+  lines.forEach(b => b.onclick = () => { player.currentTime = +b.dataset.t; player.play(); });
+  player.ontimeupdate = () => {
+    const now = lines.filter(b => +b.dataset.t <= player.currentTime + 0.2).pop();
+    if (now?.classList.contains('now')) return;
+    lines.forEach(b => b.classList.toggle('now', b === now));
+    now?.scrollIntoView({ block: 'nearest' });
+  };
+}
+
+addEventListener('dragover', e => e.preventDefault());
+addEventListener('drop', e => {
+  e.preventDefault();
+  const file = e.dataTransfer.files[0];
+  if (file && /^(audio|video)\//.test(file.type) && document.getElementById('homeScreen').classList.contains('active')) importFile({ files: [file], value: '' });
+});
 
 function openLightbox(url) {
   document.getElementById('lightboxImg').src = url;

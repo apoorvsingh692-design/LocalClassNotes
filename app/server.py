@@ -561,6 +561,17 @@ def get_session(sid: str) -> dict[str, Any]:
     return load_session_data(sdir)
 
 
+@app.get("/api/sessions/{sid}/audio")
+def get_audio(sid: str) -> FileResponse:
+    sdir = (SESSIONS_DIR / sid).resolve()
+    if SESSIONS_DIR.resolve() not in sdir.parents:
+        raise HTTPException(status_code=404, detail="Session not found")
+    media = next((p for p in [sdir / "audio.wav", *sdir.glob("source.*")] if p.is_file()), None)
+    if media is None:
+        raise HTTPException(status_code=404, detail="No recording saved")
+    return FileResponse(str(media))
+
+
 @app.get("/api/sessions/{sid}/slides/{filename}")
 def get_slide_image(sid: str, filename: str) -> FileResponse:
     sdir = (SESSIONS_DIR / sid / "slides").resolve()

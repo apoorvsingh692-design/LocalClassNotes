@@ -280,7 +280,7 @@ def process_session(
         log("Step 3/4: No audio file found or file is empty; skipping transcription.")
 
     # Smart gatekeeper: only keep actual classes, workshops, lectures, or meetings
-    if auto_filter:
+    if auto_filter and transcript:  # never judge a failed transcription
         keep, reason = is_class_or_meeting(transcript, slides, model=ollama_model)
         log(f"Content check: {'KEEP' if keep else 'DISCARD'} — {reason}")
         if not keep:
@@ -294,8 +294,7 @@ def process_session(
                 reason_file = dest / "discard_reason.txt"
                 reason_file.write_text(reason, encoding="utf-8")
             except Exception as move_exc:
-                log(f"Trash move failed ({move_exc}); deleting instead.")
-                shutil.rmtree(session_dir, ignore_errors=True)
+                log(f"Trash move failed ({move_exc}); keeping the session.")
             log(f"Moved to trash (recoverable): {reason}")
             return {"id": session_dir.name, "discarded": True, "reason": reason}
 
