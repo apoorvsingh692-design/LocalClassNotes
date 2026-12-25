@@ -2,6 +2,9 @@
 <h1 align="center">LocalClassNotes</h1>
 <p align="center">Stop pausing lectures to copy slides. Capture the class, then study it, all on your own laptop.</p>
 
+## Demo
+https://github.com/apoorvsingh692-design/LocalClassNotes/raw/main/assets/LocalClassNotes_intro.mp4
+
 ## What it does
 - **Finished slides only.** Waits for a slide or whiteboard to fill up before saving it.
 - **Replay.** Each slide sits beside what was said over it. Click a line to hear it.
