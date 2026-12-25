@@ -599,11 +599,15 @@
         Start Class
       </button>
       <div class="home-options">
+        <select id="langSelect" class="cat-select" title="Lecture language">
+          <option value="en">English</option>
+          <option value="auto">Auto-detect language</option>
+        </select>
         <label class="mic-toggle">
           <input id="micChk" type="checkbox" />
           Include mic
         </label>
-        <label class="mic-toggle" title="Automatically skip recordings that aren't a class, workshop, or meeting">
+        <label class="mic-toggle" title="Warn about recordings that don't look like a class or meeting">
           <input id="filterChk" type="checkbox" checked />
           Auto-filter
         </label>
@@ -650,6 +654,8 @@
     </div>
 
     <div class="topbar-right">
+      <button class="export-btn session-only" onclick="reprocess()">Reprocess</button>
+      <button class="export-btn session-only" onclick="deleteSession()">Delete</button>
       <button class="export-btn" onclick="exportMd()">Export .md</button>
     </div>
   </header>
@@ -869,6 +875,7 @@ async function openCombined(slug) {
   document.getElementById('tabSlides').innerHTML = '<div class="empty-tab" style="grid-column:1/-1;">Open an individual class to browse its slides.</div>';
   document.getElementById('tabTranscript').innerHTML = '<div class="empty-tab">Open an individual class to read its full transcript.</div>';
   document.querySelector('.tabs').style.visibility = 'hidden';
+  document.querySelectorAll('.session-only').forEach(b => b.style.display = 'none');
   switchTab('notes');
   showScreen('sessionScreen');
 }
@@ -888,7 +895,7 @@ async function startClass() {
       auto_filter: document.getElementById('filterChk').checked,
       category: cat === 'auto' ? '' : cat,
       slide_interval: 2,
-      lang: 'en',
+      lang: document.getElementById('langSelect').value,
       whisper_model: 'small',
     }),
   });
@@ -913,7 +920,10 @@ async function importFile(input) {
   const fd = new FormData();
   fd.append('file', f);
   fd.append('title', title);
-  fd.append('lang', 'en');
+  fd.append('lang', document.getElementById('langSelect').value);
+  const cat = document.getElementById('catSelect').value;
+  fd.append('category', cat === 'auto' ? '' : cat);
+  fd.append('auto_filter', document.getElementById('filterChk').checked);
   fd.append('whisper_model', 'small');
   fd.append('slide_interval', '5');
   input.value = '';
@@ -955,7 +965,7 @@ async function poll() {
     setHomeMode('rec');
     document.getElementById('recTimer').textContent = fmtTs(rec.elapsed_sec);
     const n = rec.slide_count || 0;
-    document.getElementById('recMeta').textContent =
+    document.getElementById('recMeta').textContent = rec.error ? rec.error :
       n === 0 ? 'Waiting for first final slide…' : `${n} final slide${n === 1 ? '' : 's'} saved`;
     return;
   }
@@ -972,11 +982,9 @@ async function poll() {
 
   clearInterval(pollTimer);
   pollTimer = null;
-  if (st.job?.discarded) {
+  if (st.job?.error) {
     setHomeMode('idle');
-    const nb = document.getElementById('noticeBox');
-    nb.textContent = `Skipped recording — ${st.job.discarded}`;
-    nb.style.display = 'block';
+    showNotice(`Processing failed: ${st.job.error}. Your files are kept.`);
     loadRecent();
     return;
   }
@@ -996,7 +1004,9 @@ async function openSession(sid) {
 
   // Notes
   const notesEl = document.getElementById('tabNotes');
-  notesEl.innerHTML = renderMd(currentSession.notes);
+  notesEl.innerHTML = (currentSession.meta?.warnings || []).map(w => `<blockquote><p>${esc(w)}</p></blockquote>`).join('')
+    + renderMd(currentSession.notes);
+  document.querySelectorAll('.session-only').forEach(b => b.style.display = '');
   renderMathIn(notesEl);
 
   // Slides
@@ -1051,7 +1061,31 @@ function exportMd() {
   window.location.href = `/api/sessions/${encodeURIComponent(currentSession.id)}/notes.md`;
 }
 
+function showNotice(text) {
+  const nb = document.getElementById('noticeBox');
+  nb.textContent = text;
+  nb.style.display = 'block';
+}
+
+async function reprocess() {
+  const res = await fetch(`/api/sessions/${encodeURIComponent(currentSession.id)}/process`, { method: 'POST' });
+  if (!res.ok) { alert((await res.json()).detail); return; }
+  goHome();
+  setHomeMode('proc');
+  startPolling();
+}
+
+async function deleteSession() {
+  if (!confirm('Delete this class, including its recording?')) return;
+  const res = await fetch(`/api/sessions/${encodeURIComponent(currentSession.id)}`, { method: 'DELETE' });
+  if (!res.ok) { alert((await res.json()).detail); return; }
+  goHome();
+}
+
 loadRecent();
+fetch('/api/health').then(r => r.json()).then(h => {
+  if (!h.ffmpeg) showNotice('FFmpeg not found: transcription will fail until you install it.');
+});
 </script>
 </body>
 </html>

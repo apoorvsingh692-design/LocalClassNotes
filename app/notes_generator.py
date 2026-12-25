@@ -18,7 +18,7 @@ from typing import Any
 import requests
 
 OLLAMA_BASE = os.environ.get("OLLAMA_HOST", "http://127.0.0.1:11434").rstrip("/")
-DEFAULT_MODEL = os.environ.get("OLLAMA_MODEL", "qwen2.5:7b")
+DEFAULT_MODEL = os.environ.get("OLLAMA_MODEL", "qwen2.5:3b")
 
 
 def fmt_ts(seconds: float | int | None) -> str:
@@ -75,10 +75,65 @@ def pick_model(preferred: str | None = None) -> str:
     return preferred or DEFAULT_MODEL
 
 
+CHUNK_CHARS = 10000
+
+
+def unload_ollama_models() -> None:
+    """Release GPU memory held by Ollama (best effort)."""
+    try:
+        for m in requests.get(f"{OLLAMA_BASE}/api/ps", timeout=2).json().get("models", []):
+            requests.post(f"{OLLAMA_BASE}/api/generate", json={"model": m["name"], "keep_alive": 0}, timeout=10)
+    except Exception:
+        pass
+
+
+def _split_text(text: str, size: int) -> list[str]:
+    """Split at line or word boundaries without dropping anything."""
+    chunks = []
+    while len(text) > size:
+        cut = text.rfind("\n", size // 2, size)
+        if cut < 0:
+            cut = text.rfind(" ", size // 2, size)
+        if cut < 0:
+            cut = size
+        chunks.append(text[:cut].strip())
+        text = text[cut:].strip()
+    return chunks + [text] if text else chunks
+
+
+def _condense(text: str, model: str, limit: int = 20000) -> str:
+    """Summarise a long lecture part by part so the middle is never cut."""
+    for _ in range(3):
+        if len(text) <= limit:
+            return text
+        parts = []
+        for chunk in _split_text(text, CHUNK_CHARS):
+            r = requests.post(
+                f"{OLLAMA_BASE}/api/generate",
+                json={
+                    "model": model,
+                    "prompt": "Condense this part of a lecture into terse factual bullets. Keep every concept, "
+                              "equation and [timestamp]. Use only this text.\n\n" + chunk,
+                    "stream": False,
+                    "options": {"temperature": 0.1, "num_ctx": 8192, "num_predict": 700},
+                },
+                timeout=300,
+            )
+            r.raise_for_status()
+            out = (r.json().get("response") or "").strip()
+            if not out:
+                raise RuntimeError("Ollama returned an empty part summary")
+            parts.append(out)
+        text = "\n\n".join(parts)
+    if len(text) > limit:
+        raise RuntimeError("Lecture too long to condense")
+    return text
+
+
 def build_combined_context(
     transcript: list[dict[str, Any]],
     slides: list[dict[str, Any]],
-    max_chars: int = 20000,
+    max_chars: int | None = None,
 ) -> str:
     """Interleave OCR'd slide text with matching transcript segments by timestamp."""
     parts: list[str] = []
@@ -116,7 +171,7 @@ def build_combined_context(
                 parts.append(f"[{fmt_ts(seg.get('start', 0))}] {txt}")
 
     combined = "\n".join(parts).strip()
-    if len(combined) > max_chars:
+    if max_chars and len(combined) > max_chars:
         head = combined[: int(max_chars * 0.55)]
         tail = combined[-int(max_chars * 0.4):]
         combined = f"{head}\n\n[...middle content truncated for local model context...]\n\n{tail}"
@@ -145,7 +200,7 @@ def _fallback_notes(title: str, transcript: list[dict[str, Any]], slides: list[d
         "## Raw Transcript & Slide Timeline",
         "",
     ]
-    ctx = build_combined_context(transcript, slides, max_chars=50000)
+    ctx = build_combined_context(transcript, slides)
     lines.append(ctx if ctx else "_No transcript or slide content captured yet._")
     return "\n".join(lines)
 
@@ -231,6 +286,8 @@ Write the complete Markdown study notes now (raw Markdown only, no outer or inne
         user_prompt += f"\n\nAdditional user focus: {extra_instructions.strip()}"
 
     try:
+        if len(combined) > 20000:
+            user_prompt = user_prompt.replace(combined, _condense(combined, chosen))
         resp = requests.post(
             f"{OLLAMA_BASE}/api/chat",
             json={

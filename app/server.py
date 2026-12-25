@@ -12,13 +12,12 @@ import json
 import re
 import shutil
 import threading
-import time
 from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from fastapi import FastAPI, File, Form, HTTPException, UploadFile
-from fastapi.responses import FileResponse, PlainTextResponse
+from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
+from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -38,6 +37,14 @@ app = FastAPI(title="LocalClassNotes", version="0.1.0")
 app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
 
+@app.middleware("http")
+async def same_origin_only(request: Request, call_next):
+    origin = request.headers.get("origin")
+    if request.method not in ("GET", "HEAD") and origin and origin != f"http://{request.headers.get('host')}":
+        return JSONResponse({"detail": "Cross-origin request blocked"}, status_code=403)
+    return await call_next(request)
+
+
 class _State:
     def __init__(self) -> None:
         self.lock = threading.Lock()
@@ -48,7 +55,6 @@ class _State:
         self.job_session_id: str | None = None
         self.job_logs: list[str] = []
         self.job_error: str | None = None
-        self.job_discarded: str | None = None
 
     def append_log(self, line: str) -> None:
         ts = datetime.now().strftime("%H:%M:%S")
@@ -93,9 +99,8 @@ def _run_bg_process(
         state.job_session_id = sid
         state.job_logs = []
         state.job_error = None
-        state.job_discarded = None
     try:
-        res = process_session(
+        process_session(
             session_dir=sdir,
             media_path=media_path,
             is_video=is_video,
@@ -108,10 +113,6 @@ def _run_bg_process(
             auto_filter=auto_filter,
             log=state.append_log,
         )
-        if isinstance(res, dict) and res.get("discarded"):
-            with state.lock:
-                state.job_session_id = None
-                state.job_discarded = res.get("reason") or "Not a class or meeting."
     except Exception as exc:
         with state.lock:
             state.job_error = str(exc)
@@ -158,7 +159,6 @@ def get_status() -> dict[str, Any]:
                 "session_id": state.job_session_id,
                 "logs": list(state.job_logs[-120:]),
                 "error": state.job_error,
-                "discarded": state.job_discarded,
             },
         }
 
@@ -250,8 +250,12 @@ async def import_media(
     whisper_model: str = Form("small"),
     ollama_model: str = Form(""),
     slide_interval: int = Form(5),
+    category: str = Form(""),
+    auto_filter: bool = Form(True),
 ) -> dict[str, Any]:
     with state.lock:
+        if state.recorder:
+            raise HTTPException(status_code=409, detail="Stop the live recording first.")
         if state.job_running:
             raise HTTPException(status_code=409, detail="Another session is currently processing.")
 
@@ -289,6 +293,8 @@ async def import_media(
             "whisper_model": whisper_model,
             "ollama_model": ollama_model or None,
             "slide_interval": slide_interval,
+            "preset_category": category,
+            "auto_filter": auto_filter,
         },
         daemon=True,
     )
@@ -349,6 +355,35 @@ def get_slide_image(sid: str, filename: str) -> FileResponse:
     return FileResponse(str(target))
 
 
+@app.post("/api/sessions/{sid}/process")
+def reprocess_session(sid: str) -> dict[str, Any]:
+    sdir = (SESSIONS_DIR / sid).resolve()
+    if not sdir.is_dir() or SESSIONS_DIR.resolve() not in sdir.parents:
+        raise HTTPException(status_code=404, detail="Session not found")
+    media = next((p for p in [sdir / "audio.wav", *sdir.glob("source.*")] if p.is_file()), None)
+    if media is None:
+        raise HTTPException(status_code=400, detail="No recording saved for this class.")
+    meta_path = sdir / "meta.json"
+    meta = json.loads(meta_path.read_text(encoding="utf-8")) if meta_path.exists() else {}
+    with state.lock:
+        if state.job_running or state.recorder:
+            raise HTTPException(status_code=409, detail="Busy recording or processing.")
+        state.job_running = True
+    threading.Thread(
+        target=_run_bg_process,
+        kwargs={
+            "sid": sdir.name, "sdir": sdir, "media_path": media,
+            "is_video": media.suffix.lower() in VIDEO_EXTS,
+            "title": meta.get("title", sid), "lang": meta.get("lang", "en"),
+            "whisper_model": meta.get("whisper_model", "small"),
+            "ollama_model": None, "slide_interval": 5,
+            "preset_category": meta.get("category", ""), "auto_filter": False,
+        },
+        daemon=True,
+    ).start()
+    return {"session_id": sid}
+
+
 class RegenNotesRequest(BaseModel):
     ollama_model: str | None = None
     extra_instructions: str = ""
@@ -389,5 +424,8 @@ def delete_session(sid: str) -> dict[str, Any]:
     sdir = (SESSIONS_DIR / sid).resolve()
     if not sdir.is_dir() or SESSIONS_DIR.resolve() not in sdir.parents:
         raise HTTPException(status_code=404, detail="Session not found")
+    with state.lock:
+        if (state.job_running and state.job_session_id == sdir.name) or (state.recorder and state.active_session_id == sdir.name):
+            raise HTTPException(status_code=409, detail="This class is still in use.")
     shutil.rmtree(sdir)
     return {"deleted": sid}

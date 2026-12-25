@@ -9,13 +9,13 @@ matching vendor/lecture-to-notes/scripts/extract_slides.py's output schema:
 from __future__ import annotations
 
 import json
-import os
 import threading
 import time
 import wave
 from pathlib import Path
 from typing import Any
 
+import mss
 import numpy as np
 from PIL import Image
 

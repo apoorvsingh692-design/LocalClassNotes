@@ -30,6 +30,10 @@ os.environ["PYTHONUTF8"] = "1"
 
 sys.path.insert(0, str(ROOT_DIR))
 
+# pythonw.exe has no console: send output and crashes to a log file.
+if sys.stdout is None or sys.stderr is None:
+    sys.stdout = sys.stderr = open(CACHE_DIR / "app.log", "a", encoding="utf-8", buffering=1)
+
 
 def _pick_port(preferred: int = 8765) -> int:
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
@@ -52,18 +56,19 @@ def _wait_ready(port: int, timeout: float = 10.0) -> None:
 def main() -> None:
     import uvicorn
     import webview
-    from app.server import app
+    from app.server import app, state
 
     port = _pick_port(8765)
     server = uvicorn.Server(
-        uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning")
+        uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning", log_config=None)
     )
     t = threading.Thread(target=server.run, daemon=True)
     t.start()
     _wait_ready(port)
 
     url = f"http://127.0.0.1:{port}/"
-    window = webview.create_window(
+    webview.settings["ALLOW_DOWNLOADS"] = True
+    webview.create_window(
         title="LocalClassNotes",
         url=url,
         width=920,
@@ -77,6 +82,8 @@ def main() -> None:
         storage_path=str(CACHE_DIR / "webview"),
         icon=str(icon_path) if icon_path.exists() else None,
     )
+    if state.recorder:  # window closed while recording: finalise audio and slides
+        state.recorder.stop()
     server.should_exit = True
 
 

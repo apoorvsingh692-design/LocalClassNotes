@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from app.categories import build_combined_category_notes, classify_category, is_class_or_meeting
-from app.notes_generator import fmt_ts, generate_notes
+from app.notes_generator import fmt_ts, generate_notes, unload_ollama_models
 from app.slide_selector import filter_extracted_slides_dir
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
@@ -267,6 +267,7 @@ def process_session(
 
     # 3) Local Whisper transcription
     transcript: list[dict[str, Any]] = []
+    unload_ollama_models()  # free VRAM before Whisper
     if media_path and media_path.exists() and media_path.stat().st_size > 1000:
         log(f"Step 3/4: Transcribing locally with faster-whisper ({whisper_model}, lang={lang})...")
         ok_tr = transcribe_media(media_path, session_dir, lang=lang, model=whisper_model, log=log)
@@ -278,15 +279,16 @@ def process_session(
     else:
         log("Step 3/4: No audio file found or file is empty; skipping transcription.")
 
-    # Smart gatekeeper: only keep actual classes, workshops, lectures, or meetings
-    if auto_filter:
+    # Problems the user must see. Nothing is ever deleted automatically.
+    warnings: list[str] = []
+    if media_path and media_path.exists() and not transcript:
+        warnings.append("No transcript was produced. The recording is kept; check FFmpeg/CUDA, then Reprocess.")
+
+    if auto_filter and transcript:
         keep, reason = is_class_or_meeting(transcript, slides, model=ollama_model)
         log(f"Content check: {'KEEP' if keep else 'DISCARD'} — {reason}")
         if not keep:
-            import shutil
-            shutil.rmtree(session_dir, ignore_errors=True)
-            log("Discarded recording (not a class, workshop, or meeting).")
-            return {"id": session_dir.name, "discarded": True, "reason": reason}
+            warnings.append(f"This may not be a class or meeting ({reason}). Delete it if you don't need it.")
 
     # 4) Local Ollama structured notes (tailored to selected category/type if chosen)
     clean_preset = (preset_category or "").strip()
@@ -331,6 +333,7 @@ def process_session(
         "slide_count": len(slides),
         "segment_count": len(transcript),
         "notes_ok": note_res["ok"],
+        "warnings": warnings,
     })
     meta_path.write_text(json.dumps(meta, indent=2, ensure_ascii=False), encoding="utf-8")
     # Automatically refresh the combined study guide for this category

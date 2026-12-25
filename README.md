@@ -33,7 +33,7 @@
 | Local speech-to-text | [`drpwchen/lecture-to-notes`](https://github.com/drpwchen/lecture-to-notes) + `faster-whisper` (MIT) | `vendor/lecture-to-notes/scripts/transcribe_video.py` invoked as a subprocess (patched for Windows `os.add_dll_directory` CUDA DLL loading) |
 | Slide OCR | `rapidocr` (Apache-2.0) | Python 3.13-compatible slide text extraction |
 | Windows loopback audio | `PyAudioWPatch` (MIT) | Driver-free WASAPI loopback recording |
-| Local LLM notes | [Ollama](https://ollama.com) | Local HTTP API (`qwen2.5:7b` preferred, falls back to `qwen2.5:3b` or any installed model) |
+| Local LLM notes | [Ollama](https://ollama.com) | Local HTTP API (`qwen2.5:3b` preferred, falls back to any installed model) |
 | Offline math rendering | [KaTeX](https://katex.org) (MIT) | Bundled in `app/static/katex/` |
 
 **Original glue code (`app/`, `desktop.py`):**
@@ -51,7 +51,10 @@ python -m venv .venv
 .venv\Scripts\python.exe -m pip install -r requirements.txt
 
 # 2. (Optional, recommended for NVIDIA GPUs) Install CUDA 12 libs for Whisper
-.venv\Scripts\python.exe -m pip install nvidia-cublas-cu12
+.venv\Scripts\python.exe -m pip install nvidia-cublas-cu12 nvidia-cudnn-cu12
+
+# FFmpeg is required for transcription and video import (reopen the terminal afterwards)
+winget install Gyan.FFmpeg
 
 # 3. Install Ollama and pull a local model
 ollama pull qwen2.5:7b   # or qwen2.5:3b for faster / smaller GPUs
