@@ -8,6 +8,7 @@
 <link rel="stylesheet" href="/static/katex/katex.min.css" />
 <script defer src="/static/katex/katex.min.js"></script>
 <script defer src="/static/katex/auto-render.min.js"></script>
+<script defer src="/static/plotly/plotly.min.js"></script>
 <style>
   :root {
     --bg: #0c0d10;
@@ -416,6 +417,9 @@
   .notes-wrap h3 {
     font-size: 15px; font-weight: 600; margin: 22px 0 8px; color: #93c5fd;
   }
+  .notes-wrap h4 {
+    font-size: 14px; font-weight: 600; margin: 16px 0 6px; color: #e2e8f0;
+  }
   .notes-wrap p { margin-bottom: 12px; color: #d1d5db; }
   .notes-wrap ul, .notes-wrap ol { padding-left: 22px; margin-bottom: 14px; }
   .notes-wrap li { margin-bottom: 7px; color: #d1d5db; }
@@ -623,7 +627,124 @@
   .line.now { border-color:var(--accent); background:var(--surface-hover); }
   .line time, .quiet { color:var(--muted); font-variant-numeric:tabular-nums; }
   @media (max-width:700px) { .moment { grid-template-columns:1fr; } .moment img { position:static; } }
+
+  /* Interactive 2D / 3D Plotly graphs inside notes */
+  .plot-card {
+    margin: 18px 0 22px;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 12px 14px 10px;
+    overflow: hidden;
+  }
+  .plot-head {
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    margin-bottom: 6px;
+  }
+  .plot-title { font-size: 13.5px; font-weight: 600; color: var(--text); }
+  .plot-badge {
+    font-size: 11px; font-weight: 600; color: var(--accent);
+    background: rgba(242, 212, 92, 0.12); border: 1px solid rgba(242, 212, 92, 0.28);
+    padding: 1px 7px; border-radius: 999px;
+  }
+  .plot-canvas { width: 100%; min-height: 320px; }
+  .plot-canvas.is-3d { min-height: 400px; }
+  .plot-controls {
+    display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+    gap: 10px 16px; margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--border);
+  }
+  .plot-slider { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--muted); }
+  .plot-slider-top { display: flex; justify-content: space-between; color: var(--text); font-variant-numeric: tabular-nums; }
+  .plot-slider input[type="range"] { width: 100%; accent-color: var(--accent); cursor: pointer; }
+  .plot-err {
+    font-size: 12.5px; color: #fca5a5; background: rgba(239,68,68,0.08);
+    border: 1px solid rgba(239,68,68,0.25); border-radius: 8px; padding: 10px 12px;
+  }
+  .note-figure {
+    margin: 16px 0 20px;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    overflow: hidden;
+  }
+  .note-figure img {
+    width: 100%;
+    max-height: 460px;
+    object-fit: contain;
+    display: block;
+    background: #0a0c10;
+    cursor: zoom-in;
+  }
+  .note-figure figcaption {
+    padding: 7px 12px;
+    font-size: 12px;
+    color: var(--muted);
+    border-top: 1px solid var(--border);
+  }
+  .slide-picker {
+    display: none;
+    margin-top: 10px;
+    padding: 10px;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    grid-template-columns: repeat(auto-fill, minmax(120px, 1fr));
+    gap: 8px;
+  }
+  .slide-picker.open { display: grid; }
+  .slide-picker button {
+    border: 1px solid var(--border);
+    border-radius: 7px;
+    overflow: hidden;
+    background: #000;
+    padding: 0;
+    text-align: left;
+  }
+  .slide-picker button:hover { border-color: var(--accent); }
+  .slide-picker img { width: 100%; aspect-ratio: 16/9; object-fit: cover; display: block; }
+  .slide-picker span { display: block; padding: 3px 6px; font-size: 11px; color: var(--muted); background: var(--bg); }
   @media (prefers-reduced-motion:reduce) { * { animation:none !important; transition:none !important; } }
+
+  /* Clean textbook-style PDF export (via Print -> Save as PDF) */
+  @media print {
+    @page { size: A4; margin: 16mm 14mm; }
+    html, body {
+      height: auto !important;
+      overflow: visible !important;
+      background: #fff !important;
+      color: #111827 !important;
+    }
+    .screen { display: none !important; height: auto !important; }
+    #sessionScreen { display: block !important; }
+    .topbar, #lightbox, #tabReplay, #tabSlides, #tabTranscript, .plot-controls, .slide-picker { display: none !important; }
+    .content { overflow: visible !important; padding: 0 !important; }
+    #tabNotes { display: block !important; max-width: none !important; color: #111827 !important; }
+    .notes-wrap h1, .notes-wrap h2, .notes-wrap h3, .notes-wrap strong { color: #0f172a !important; }
+    .notes-wrap h2 { border-bottom-color: #cbd5e1 !important; break-after: avoid; }
+    .notes-wrap h3 { color: #1e3a8a !important; break-after: avoid; }
+    .notes-wrap p, .notes-wrap li, .notes-wrap td { color: #1f2937 !important; }
+    .notes-wrap th { background: #f1f5f9 !important; color: #0f172a !important; border-color: #cbd5e1 !important; }
+    .notes-wrap table, .notes-wrap td { border-color: #cbd5e1 !important; }
+    .notes-wrap code { background: #f1f5f9 !important; border-color: #cbd5e1 !important; color: #0f172a !important; }
+    .notes-wrap pre, .notes-wrap .math-display {
+      background: #f8fafc !important; border-color: #cbd5e1 !important; break-inside: avoid;
+    }
+    .notes-wrap pre code, .notes-wrap .katex { color: #0f172a !important; }
+    .notes-wrap blockquote {
+      background: #f8fafc !important; border-left-color: #2563eb !important; color: #1e293b !important; break-inside: avoid;
+    }
+    .notes-wrap details.qa-card {
+      background: #f8fafc !important; border-color: #cbd5e1 !important; break-inside: avoid;
+    }
+    .notes-wrap details.qa-card summary { color: #0f172a !important; }
+    .notes-wrap details.qa-card .qa-ans { color: #334155 !important; border-top-color: #cbd5e1 !important; }
+    .note-figure, .plot-card {
+      background: #fff !important; border-color: #cbd5e1 !important; break-inside: avoid;
+    }
+    .note-figure figcaption, .plot-title { color: #334155 !important; }
+    .plot-badge { color: #1e3a8a !important; background: #e0e7ff !important; border-color: #c7d2fe !important; }
+    .notes-wrap .ts-pill { color: #1e3a8a !important; background: #e0e7ff !important; }
+  }
 </style>
 </head>
 <body>
@@ -730,10 +851,12 @@
     </div>
 
     <div class="topbar-right export-menu">
-      <button class="export-btn" onclick="exportMd()">Export .md</button>
-      <button class="export-btn" onclick="exportAnki()" title="Anki TSV from Active Recall">Anki</button>
-      <button class="export-btn" onclick="toggleEditNotes()">Edit</button>
-      <button class="export-btn" onclick="regenNotes()">Regen</button>
+      <button class="export-btn" onclick="exportPdf()" title="Save notes as PDF">PDF</button>
+      <button class="export-btn" onclick="exportMd()">.md</button>
+      <button class="export-btn session-only" onclick="exportAnki()" title="Anki TSV from Active Recall">Anki</button>
+      <button class="export-btn session-only" onclick="toggleEditNotes()">Edit</button>
+      <button class="export-btn session-only" onclick="regenNotes()">Regen</button>
+      <button class="export-btn session-only" onclick="deleteCurrentSession()" style="color:#fca5a5;border-color:rgba(239,68,68,0.35);" title="Move this class to Trash">Delete</button>
     </div>
   </header>
 
@@ -785,7 +908,7 @@ function renderMd(md) {
   const lines = src.split('\n');
   let html = '';
   let inList = false, listTag = 'ul';
-  let inCode = false, codeBuf = [];
+  let inCode = false, codeLang = '', codeBuf = [];
   let tableBuf = [];
   let pendingQ = null;
 
@@ -814,10 +937,17 @@ function renderMd(md) {
 
     if (line.trim().startsWith('```')) {
       if (inCode) {
-        html += `<pre><code>${esc(codeBuf.join('\n'))}</code></pre>`;
-        codeBuf = []; inCode = false;
+        const body = codeBuf.join('\n');
+        if (codeLang === 'plot' || codeLang.startsWith('plot ') || codeLang === 'plotly' || codeLang.startsWith('plotly ')) {
+          html += `<div class="plot-card" data-spec="${esc(body)}"><div class="quiet" style="font-size:12px;">Rendering interactive graph…</div></div>`;
+        } else {
+          html += `<pre><code>${esc(body)}</code></pre>`;
+        }
+        codeBuf = []; codeLang = ''; inCode = false;
       } else {
-        closeList(); flushTable(); inCode = true;
+        closeList(); flushTable();
+        codeLang = line.trim().slice(3).trim().toLowerCase();
+        inCode = true;
       }
       continue;
     }
@@ -857,7 +987,25 @@ function renderMd(md) {
     }
 
     if (!line.trim()) { closeList(); continue; }
+    const imgMatch = line.trim().match(/^!\[([^\]]*)\]\(([^)\s]+)\)$/);
+    if (imgMatch) {
+      closeList();
+      const cap = imgMatch[1] || 'Slide';
+      let srcUrl = imgMatch[2];
+      if (srcUrl.startsWith('slide:') && currentSession?.id) {
+        const fname = srcUrl.slice(6).replace(/^slides\//, '');
+        srcUrl = `/api/sessions/${encodeURIComponent(currentSession.id)}/slides/${encodeURIComponent(fname)}`;
+      } else if (srcUrl.startsWith('slides/') && currentSession?.id) {
+        const fname = srcUrl.slice(7);
+        srcUrl = `/api/sessions/${encodeURIComponent(currentSession.id)}/slides/${encodeURIComponent(fname)}`;
+      }
+      if (/^(\/api\/sessions\/|https?:\/\/|data:image\/)/.test(srcUrl)) {
+        html += `<figure class="note-figure"><img src="${esc(srcUrl)}" alt="${esc(cap)}" loading="eager" decoding="sync" onclick="openLightbox(this.src)" onerror="const f=this.closest('figure');if(f)f.remove();" /><figcaption>${esc(cap)}</figcaption></figure>`;
+        continue;
+      }
+    }
     if (/^---+$/.test(line.trim())) { closeList(); html += '<hr />'; }
+    else if (line.startsWith('#### ')) { closeList(); html += `<h4>${inl(line.slice(5))}</h4>`; }
     else if (line.startsWith('### ')) { closeList(); html += `<h3>${inl(line.slice(4))}</h3>`; }
     else if (line.startsWith('## ')) { closeList(); html += `<h2>${inl(line.slice(3))}</h2>`; }
     else if (line.startsWith('# ')) { closeList(); html += `<h1>${inl(line.slice(2))}</h1>`; }
@@ -893,6 +1041,176 @@ function renderMathIn(el) {
       throwOnError: false,
     });
   }
+}
+
+// Safe math expression compiler for 2D / 3D / interactive slider plots
+function compileMathExpr(expr, paramNames = []) {
+  let s = String(expr || '').trim();
+  if (!s || /[^0-9a-zA-Z_+\-*/^().,\s]/.test(s)) {
+    throw new Error('Unsupported characters in expression: ' + s);
+  }
+  s = s.replace(/\^/g, '**');
+  const map = {
+    sin: 'Math.sin', cos: 'Math.cos', tan: 'Math.tan',
+    asin: 'Math.asin', acos: 'Math.acos', atan: 'Math.atan',
+    sinh: 'Math.sinh', cosh: 'Math.cosh', tanh: 'Math.tanh',
+    exp: 'Math.exp', log: 'Math.log', ln: 'Math.log', log10: 'Math.log10',
+    sqrt: 'Math.sqrt', abs: 'Math.abs', floor: 'Math.floor', ceil: 'Math.ceil',
+    min: 'Math.min', max: 'Math.max', pow: 'Math.pow',
+    pi: 'Math.PI', PI: 'Math.PI', e: 'Math.E',
+  };
+  const allowed = new Set(['x', 'y', ...paramNames, ...Object.keys(map)]);
+  s = s.replace(/\b[a-zA-Z_]\w*\b/g, id => {
+    if (!allowed.has(id)) throw new Error('Unknown symbol: ' + id);
+    return paramNames.includes(id) || id === 'x' || id === 'y' ? id : map[id];
+  });
+  return new Function('x', 'y', ...paramNames, `"use strict"; return (${s});`);
+}
+
+function linspace(min, max, n) {
+  const arr = new Array(n);
+  const step = (max - min) / (n - 1);
+  for (let i = 0; i < n; i++) arr[i] = min + step * i;
+  return arr;
+}
+
+function renderPlotsIn(rootEl) {
+  const cards = rootEl.querySelectorAll('.plot-card[data-spec]');
+  if (!cards.length) return;
+  if (typeof window.Plotly === 'undefined') {
+    cards.forEach(c => { c.innerHTML = '<div class="plot-err">Plotly failed to load locally (expected /static/plotly/plotly.min.js).</div>'; });
+    return;
+  }
+
+  const palette = ['#f2d45c', '#60a5fa', '#4ade80', '#f472b6', '#a78bfa', '#fb923c'];
+  const baseLayout = {
+    paper_bgcolor: 'rgba(0,0,0,0)',
+    plot_bgcolor: '#111a2b',
+    font: { color: '#e8edf7', family: 'Segoe UI, system-ui, sans-serif', size: 12 },
+    margin: { l: 48, r: 20, t: 18, b: 42 },
+    hoverlabel: { bgcolor: '#1a2539', bordercolor: '#2e3d5c', font: { color: '#e8edf7' } },
+  };
+  const plotCfg = { responsive: true, displaylogo: false, modeBarButtonsToRemove: ['lasso2d', 'select2d'] };
+
+  cards.forEach(card => {
+    let spec;
+    try {
+      spec = JSON.parse(card.dataset.spec);
+    } catch (err) {
+      card.innerHTML = `<div class="plot-err">Invalid plot JSON: ${esc(err.message)}</div>`;
+      return;
+    }
+
+    const kind = String(spec.type || (spec.data ? 'raw' : (spec.expr && /\by\b/.test(spec.expr) ? '3d' : '2d'))).toLowerCase();
+    const is3d = kind === '3d' || kind === 'surface';
+    const badge = spec.params ? (is3d ? '3D Interactive' : 'Interactive') : (is3d ? '3D Graph' : (kind === 'raw' ? 'Chart' : '2D Graph'));
+
+    card.innerHTML = `
+      <div class="plot-head">
+        <span class="plot-title">${esc(spec.title || '')}</span>
+        <span class="plot-badge">${badge}</span>
+      </div>
+      <div class="plot-canvas ${is3d ? 'is-3d' : ''}"></div>
+      <div class="plot-controls" style="display:none;"></div>
+    `;
+    const canvas = card.querySelector('.plot-canvas');
+    const controls = card.querySelector('.plot-controls');
+
+    try {
+      if (kind === 'raw' && Array.isArray(spec.data)) {
+        Plotly.newPlot(canvas, spec.data, Object.assign({}, baseLayout, spec.layout || {}), plotCfg);
+        return;
+      }
+
+      const paramDefs = spec.params && typeof spec.params === 'object' ? spec.params : {};
+      const paramNames = Object.keys(paramDefs);
+      const paramVals = {};
+      paramNames.forEach(k => {
+        const d = paramDefs[k];
+        paramVals[k] = Array.isArray(d) ? Number(d[3] ?? d[0] ?? 1) : Number(d ?? 1);
+      });
+
+      const xRange = Array.isArray(spec.x) ? spec.x.map(Number) : (is3d ? [-3, 3] : [-5, 5]);
+      const yRange = Array.isArray(spec.y) ? spec.y.map(Number) : [-3, 3];
+
+      const curves = Array.isArray(spec.curves) && spec.curves.length
+        ? spec.curves
+        : [{ label: spec.label || spec.expr || 'f(x)', expr: spec.expr }];
+      const compiled = curves.map(c => ({ label: c.label || c.expr, fn: compileMathExpr(c.expr, paramNames) }));
+
+      const draw = () => {
+        const pArgs = paramNames.map(k => paramVals[k]);
+        if (is3d) {
+          const n = 48;
+          const xs = linspace(xRange[0], xRange[1], n);
+          const ys = linspace(yRange[0], yRange[1], n);
+          const fn = compiled[0].fn;
+          const z = ys.map(yv => xs.map(xv => {
+            const v = fn(xv, yv, ...pArgs);
+            return Number.isFinite(v) ? v : null;
+          }));
+          const data = [{
+            type: 'surface', x: xs, y: ys, z,
+            colorscale: [[0, '#1e3a8a'], [0.5, '#3b82f6'], [0.85, '#38bdf8'], [1, '#f2d45c']],
+            showscale: false,
+            contours: { z: { show: true, usecolormap: true, highlightcolor: '#f2d45c', project: { z: true } } },
+          }];
+          const layout = Object.assign({}, baseLayout, {
+            margin: { l: 0, r: 0, t: 10, b: 0 },
+            scene: {
+              xaxis: { title: spec.xlabel || 'x', gridcolor: '#2e3d5c', color: '#99a7c2' },
+              yaxis: { title: spec.ylabel || 'y', gridcolor: '#2e3d5c', color: '#99a7c2' },
+              zaxis: { title: spec.zlabel || 'z', gridcolor: '#2e3d5c', color: '#99a7c2' },
+              bgcolor: '#111a2b',
+            },
+          });
+          Plotly.react(canvas, data, layout, plotCfg);
+        } else {
+          const n = 260;
+          const xs = linspace(xRange[0], xRange[1], n);
+          const data = compiled.map((c, idx) => ({
+            type: 'scatter', mode: 'lines', name: c.label,
+            x: xs,
+            y: xs.map(xv => {
+              const v = c.fn(xv, 0, ...pArgs);
+              return Number.isFinite(v) ? v : null;
+            }),
+            line: { color: palette[idx % palette.length], width: 2.5 },
+          }));
+          const layout = Object.assign({}, baseLayout, {
+            xaxis: { title: spec.xlabel || 'x', gridcolor: '#22304d', zerolinecolor: '#3f5175' },
+            yaxis: { title: spec.ylabel || 'y', gridcolor: '#22304d', zerolinecolor: '#3f5175' },
+            showlegend: compiled.length > 1,
+            legend: { orientation: 'h', y: 1.12, x: 0 },
+          });
+          Plotly.react(canvas, data, layout, plotCfg);
+        }
+      };
+
+      draw();
+
+      if (paramNames.length) {
+        controls.style.display = 'grid';
+        paramNames.forEach(k => {
+          const d = Array.isArray(paramDefs[k]) ? paramDefs[k] : [0, 5, 0.1, paramVals[k]];
+          const [min, max, step] = [Number(d[0]), Number(d[1]), Number(d[2] || 0.1)];
+          const wrap = document.createElement('label');
+          wrap.className = 'plot-slider';
+          wrap.innerHTML = `<span class="plot-slider-top"><span>${esc(k)}</span><span class="val">${paramVals[k]}</span></span><input type="range" min="${min}" max="${max}" step="${step}" value="${paramVals[k]}">`;
+          const inp = wrap.querySelector('input');
+          const valEl = wrap.querySelector('.val');
+          inp.oninput = () => {
+            paramVals[k] = Number(inp.value);
+            valEl.textContent = inp.value;
+            draw();
+          };
+          controls.appendChild(wrap);
+        });
+      }
+    } catch (err) {
+      card.innerHTML = `<div class="plot-err">Plot error: ${esc(err.message)}</div>`;
+    }
+  });
 }
 
 function setHomeMode(mode) {
@@ -950,9 +1268,11 @@ async function openCombined(slug) {
   const notesEl = document.getElementById('tabNotes');
   notesEl.innerHTML = renderMd(data.notes);
   renderMathIn(notesEl);
+  renderPlotsIn(notesEl);
   document.getElementById('tabSlides').innerHTML = '<div class="empty-tab" style="grid-column:1/-1;">Open an individual class to browse its slides.</div>';
   document.getElementById('tabTranscript').innerHTML = '<div class="empty-tab">Open an individual class to read its full transcript.</div>';
   document.querySelector('.tabs').style.visibility = 'hidden';
+  document.querySelectorAll('.session-only').forEach(b => b.style.display = 'none');
   switchTab('notes');
   showScreen('sessionScreen');
 }
@@ -1098,6 +1418,7 @@ async function openSession(sid) {
   const notesEl = document.getElementById('tabNotes');
   notesEl.innerHTML = renderMd(currentSession.notes);
   renderMathIn(notesEl);
+  renderPlotsIn(notesEl);
 
   // Slides
   const slides = currentSession.slides || [];
@@ -1126,6 +1447,7 @@ async function openSession(sid) {
   }
 
   document.querySelector('.tabs').style.visibility = 'visible';
+  document.querySelectorAll('.session-only').forEach(b => b.style.display = '');
   switchTab('notes');
   showScreen('sessionScreen');
 }
@@ -1179,6 +1501,56 @@ addEventListener('drop', e => {
 function openLightbox(url) {
   document.getElementById('lightboxImg').src = url;
   document.getElementById('lightbox').classList.add('open');
+}
+
+async function exportPdf() {
+  if (!currentSession) return;
+  switchTab('notes');
+  const prevTitle = document.title;
+  const label = (document.getElementById('sessionName')?.textContent || 'LocalClassNotes').trim();
+  document.title = label;
+  // Expand Active Recall Q&A cards so answers are included in the exported PDF
+  const cards = [...document.querySelectorAll('#tabNotes details.qa-card')];
+  const wasOpen = cards.map(c => c.open);
+  cards.forEach(c => { c.open = true; });
+
+  // Wait for EVERY image in notes to finish loading before printing (prevents empty boxes)
+  const imgs = [...document.querySelectorAll('#tabNotes img')];
+  await Promise.all(imgs.map(img => {
+    img.loading = 'eager';
+    if (img.complete) {
+      if (img.naturalWidth === 0) { img.closest('figure')?.remove(); return Promise.resolve(); }
+      return img.decode ? img.decode().catch(() => {}) : Promise.resolve();
+    }
+    return new Promise(resolve => {
+      const done = () => {
+        if (img.naturalWidth === 0) img.closest('figure')?.remove();
+        resolve();
+      };
+      img.addEventListener('load', done, { once: true });
+      img.addEventListener('error', done, { once: true });
+      setTimeout(resolve, 4000);
+    });
+  }));
+
+  // Let layout/Plotly resize settle before print snapshot
+  await new Promise(r => setTimeout(r, 250));
+  window.print();
+  cards.forEach((c, i) => { c.open = wasOpen[i]; });
+  document.title = prevTitle;
+}
+
+async function deleteCurrentSession() {
+  if (!currentSession?.id) return;
+  const name = (document.getElementById('sessionName')?.textContent || 'this class').trim();
+  if (!confirm(`Move "${name}" to Trash?`)) return;
+  const res = await fetch(`/api/sessions/${encodeURIComponent(currentSession.id)}`, { method: 'DELETE' });
+  if (!res.ok) {
+    const data = await res.json().catch(() => ({}));
+    alert(data.detail || 'Could not delete this class.');
+    return;
+  }
+  goHome();
 }
 
 function exportMd() {
@@ -1270,11 +1642,61 @@ function toggleEditNotes() {
   editingNotes = true;
   const md = currentSession._rawNotes || '';
   el.innerHTML = `<textarea class="notes-edit" id="notesEditor"></textarea>
-    <div style="margin-top:10px;display:flex;gap:8px;">
+    <div style="margin-top:10px;display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
       <button class="export-btn" onclick="saveEditedNotes()">Save</button>
       <button class="export-btn" onclick="editingNotes=false;openSession(currentSession.id)">Cancel</button>
-    </div>`;
+      <span style="flex:1"></span>
+      <button class="export-btn" onclick="toggleSlidePicker()" title="Embed a captured slide image">+ Slide</button>
+      <button class="export-btn" onclick="insertPlotTemplate('2d')" title="Insert 2D curve">+ 2D Plot</button>
+      <button class="export-btn" onclick="insertPlotTemplate('3d')" title="Insert rotatable 3D surface">+ 3D Plot</button>
+      <button class="export-btn" onclick="insertPlotTemplate('model')" title="Insert interactive slider model">+ Interactive Model</button>
+    </div>
+    <div id="slidePicker" class="slide-picker"></div>`;
   document.getElementById('notesEditor').value = md;
+}
+
+function toggleSlidePicker() {
+  const picker = document.getElementById('slidePicker');
+  if (!picker) return;
+  if (picker.classList.contains('open')) { picker.classList.remove('open'); return; }
+  const slides = currentSession?.slides || [];
+  if (!slides.length) {
+    picker.innerHTML = '<div class="quiet" style="grid-column:1/-1;font-size:12px;">No slides captured for this class.</div>';
+  } else {
+    picker.innerHTML = slides.map(s => {
+      const url = `/api/sessions/${encodeURIComponent(currentSession.id)}/slides/${encodeURIComponent(s.filename)}`;
+      const cap = `Slide ${s.slide_id} (${fmtTs(s.timestamp_start)})`;
+      return `<button type="button" onclick="insertSlideImage('${esc(s.filename)}','${esc(cap)}')">
+        <img src="${url}" loading="lazy" alt="${esc(cap)}" />
+        <span>${esc(cap)}</span>
+      </button>`;
+    }).join('');
+  }
+  picker.classList.add('open');
+}
+
+function insertSlideImage(filename, caption) {
+  const ed = document.getElementById('notesEditor');
+  if (!ed) return;
+  const snippet = `\n![${caption}](slide:${filename})\n`;
+  const pos = ed.selectionStart ?? ed.value.length;
+  ed.value = ed.value.slice(0, pos) + snippet + ed.value.slice(ed.selectionEnd ?? pos);
+  ed.focus();
+  document.getElementById('slidePicker')?.classList.remove('open');
+}
+
+function insertPlotTemplate(kind) {
+  const ed = document.getElementById('notesEditor');
+  if (!ed) return;
+  const templates = {
+    '2d': '\n```plot\n{"type":"2d","title":"2D Function","curves":[{"label":"f(x) = x^2","expr":"x^2"},{"label":"g(x) = 2x","expr":"2*x"}],"x":[-4,4],"xlabel":"x","ylabel":"y"}\n```\n',
+    '3d': '\n```plot\n{"type":"3d","title":"3D Surface z = f(x, y)","expr":"x^2 + y^2","x":[-3,3],"y":[-3,3],"xlabel":"w","ylabel":"b","zlabel":"J(w,b)"}\n```\n',
+    'model': '\n```plot\n{"type":"2d","title":"Interactive Model (Drag Sliders)","expr":"a * sin(freq * x) + offset","x":[-6.28,6.28],"xlabel":"x","ylabel":"y","params":{"a":[0.2,3,0.1,1],"freq":[0.5,4,0.1,1],"offset":[-2,2,0.1,0]}}\n```\n',
+  };
+  const snippet = templates[kind] || templates['2d'];
+  const pos = ed.selectionStart ?? ed.value.length;
+  ed.value = ed.value.slice(0, pos) + snippet + ed.value.slice(ed.selectionEnd ?? pos);
+  ed.focus();
 }
 
 async function saveEditedNotes() {

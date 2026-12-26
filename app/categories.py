@@ -202,6 +202,18 @@ def cluster_sessions(sessions_dir: Path) -> list[dict[str, Any]]:
     return result
 
 
+def _demote_headings(markdown: str) -> str:
+    """Push headings one level down, leaving `#` comments inside code blocks alone."""
+    out, in_code = [], False
+    for line in markdown.splitlines():
+        if line.lstrip().startswith("```"):
+            in_code = not in_code
+        elif not in_code and re.match(r"#{1,5}\s", line):
+            line = "#" + line
+        out.append(line)
+    return "\n".join(out)
+
+
 def build_combined_category_notes(sessions_dir: Path, slug: str) -> dict[str, Any] | None:
     """Combine all notes belonging to a category into one unified Markdown study guide."""
     clusters = cluster_sessions(sessions_dir)
@@ -210,22 +222,33 @@ def build_combined_category_notes(sessions_dir: Path, slug: str) -> dict[str, An
         return None
 
     category = match["category"]
-    items = match["sessions"]
+    # Oldest first (ids start with the date and time), and skip classes without notes.
+    items = []
+    for it in sorted(match["sessions"], key=lambda x: x["id"]):
+        np_path = sessions_dir / it["id"] / "notes.md"
+        body = np_path.read_text(encoding="utf-8").strip() if np_path.exists() else ""
+        if body:
+            items.append((it, body))
     sections: list[str] = [
         f"# {category} — Combined Study Guide",
         "",
-        f"> **Auto-clustered from {len(items)} class{'es' if len(items) != 1 else ''}:** "
-        + ", ".join(f"**{it['meta'].get('title', it['id'])}**" for it in items),
+        f"> **{len(items)} class{'es' if len(items) != 1 else ''}, oldest first:** "
+        + ", ".join(f"**{it['meta'].get('title', it['id'])}**" for it, _ in items),
         "",
     ]
 
-    for idx, it in enumerate(items, start=1):
-        sdir = sessions_dir / it["id"]
+    for idx, (it, body) in enumerate(items, start=1):
         title = it["meta"].get("title", it["id"])
-        np_path = sdir / "notes.md"
-        body = np_path.read_text(encoding="utf-8").strip() if np_path.exists() else "_No notes yet._"
-        # Strip duplicate leading `# Title` so the combined doc hierarchy stays clean
+        # Strip duplicate leading `# Title`, then nest the rest under this class heading
         body = re.sub(r"^#\s+[^\n]+\n+", "", body, count=1).strip()
+        body = _demote_headings(body)
+        # Resolve relative slide: references so inline images work in combined guides
+        sid = it["id"]
+        body = re.sub(
+            r"\]\(slide:([^)\s]+)\)",
+            lambda m: f"](/api/sessions/{sid}/slides/{m.group(1)})",
+            body,
+        )
         sections.append(f"---\n\n## {idx}. {title}\n\n{body}\n")
 
     combined_md = "\n".join(sections).strip() + "\n"

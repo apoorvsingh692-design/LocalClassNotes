@@ -572,7 +572,7 @@ def get_audio(sid: str) -> FileResponse:
     return FileResponse(str(media))
 
 
-@app.get("/api/sessions/{sid}/slides/{filename}")
+@app.get("/api/sessions/{sid}/slides/{filename:path}")
 def get_slide_image(sid: str, filename: str) -> FileResponse:
     sdir = (SESSIONS_DIR / sid / "slides").resolve()
     target = (sdir / filename).resolve()
@@ -599,12 +599,18 @@ def regenerate_notes(sid: str, req: RegenNotesRequest) -> dict[str, Any]:
         slides=data["slides"],
         model=req.ollama_model,
         extra_instructions=req.extra_instructions,
+        slides_dir=sdir / "slides",
     )
     (sdir / "notes.md").write_text(res["markdown"], encoding="utf-8")
     meta_path = sdir / "meta.json"
     meta = data["meta"]
     meta["notes_ok"] = res.get("ok", False)
     meta["ollama_model"] = res.get("model")
+    suggested = (res.get("suggested_title") or "").strip()
+    if suggested and res.get("ok"):
+        meta["title"] = suggested
+    meta["graph_log"] = res.get("graph_log", [])
+    meta["arithmetic_fixes"] = res.get("arithmetic_fixes", [])
     meta_path.write_text(json.dumps(meta, indent=2, ensure_ascii=False), encoding="utf-8")
     cat = (meta.get("category") or "").strip()
     if cat:

@@ -310,10 +310,26 @@ def process_session(
             extra = f"Focus area / subject: {clean_preset}. Preserve domain-specific terminology and equations accurately."
 
     log("Step 4/4: Generating structured study notes with local Ollama...")
-    note_res = generate_notes_hierarchical(title, transcript, slides, model=ollama_model, extra_instructions=extra)
+    note_res = generate_notes_hierarchical(
+        title, transcript, slides,
+        model=ollama_model,
+        extra_instructions=extra,
+        slides_dir=session_dir / "slides",
+    )
     (session_dir / "notes.md").write_text(note_res["markdown"], encoding="utf-8")
     if note_res["ok"]:
         log(f"Notes generated using Ollama model: {note_res['model']}")
+        if note_res.get("arithmetic_fixes"):
+            log(f"Arithmetic auto-corrected: {note_res['arithmetic_fixes']}")
+        if note_res.get("graph_log"):
+            log(f"Graphs: {' | '.join(note_res['graph_log'])}")
+        sr = note_res.get("slide_report") or {}
+        if sr:
+            log(f"Slides curated: kept {sr.get('kept', 0)}/{sr.get('input', 0)}")
+        suggested = (note_res.get("suggested_title") or "").strip()
+        if suggested and suggested != title:
+            title = suggested
+            meta["title"] = title
     else:
         log(f"Notes fell back to raw outline: {note_res['error']}")
 
