@@ -70,11 +70,40 @@ def _ocr_text(slide: dict[str, Any]) -> str:
 def _is_quiz_popup(text_low: str, img_bgr: np.ndarray) -> bool:
     if any(m in text_low for m in QUIZ_MARKERS):
         return True
+    # Multiple-choice or numeric Coursera pop-up modals (often lack the word "answer")
+    if "submit" in text_low and "skip" in text_low and ("question" in text_low or "which of the following" in text_low):
+        return True
     if "question" in text_low and ("submit" in text_low or "skip" in text_low) and "answer" in text_low:
         return True
-    # Coursera modal often has "Correct" / "Continue" / "Skip" over dimmed video
     if "continue" in text_low and "skip" in text_low and "question" in text_low:
         return True
+    return False
+
+
+def _has_center_pause_overlay(img_bgr: np.ndarray) -> bool:
+    """Detect a dark circular video-player pause button (||) centered over a slide."""
+    h, w = img_bgr.shape[:2]
+    cy1, cy2 = int(h * 0.36), int(h * 0.64)
+    cx1, cx2 = int(w * 0.42), int(w * 0.58)
+    roi = cv2.cvtColor(img_bgr[cy1:cy2, cx1:cx2], cv2.COLOR_BGR2GRAY)
+    # Dark circular button with high contrast against surrounding bright slide
+    dark_mask = (roi < 85).astype(np.uint8)
+    dark_frac = float(np.mean(dark_mask))
+    if not (0.04 < dark_frac < 0.35):
+        return False
+    contours, _ = cv2.findContours(dark_mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    for cnt in contours:
+        area = cv2.contourArea(cnt)
+        if area < (roi.size * 0.03):
+            continue
+        (_, _), radius = cv2.minEnclosingCircle(cnt)
+        circle_area = np.pi * radius * radius
+        if circle_area > 0 and (area / circle_area) > 0.72:
+            # Verify bright || bars inside the dark circle
+            x, y, bw, bh = cv2.boundingRect(cnt)
+            inner = roi[y + bh // 4 : y + 3 * bh // 4, x + bw // 4 : x + 3 * bw // 4]
+            if inner.size > 0 and float(np.mean(inner > 150)) > 0.12:
+                return True
     return False
 
 
@@ -146,13 +175,14 @@ def crop_slide_image(src_path: Path, dst_path: Path, ocr_text: str = "") -> Path
     top, bottom, left, right = 0, h, 0, w
     text_low = ocr_text.lower()
 
-    # Detect dark Windows taskbar at the bottom (typically ~40-52px on 1080p)
+    # Detect dark Windows taskbar at the bottom (handles Windows 11 bright Search pill too)
     strip_h = max(24, int(h * 0.055))
     bottom_strip = img[h - strip_h : h, :]
     gray_bot = cv2.cvtColor(bottom_strip, cv2.COLOR_BGR2GRAY)
-    # A uniform dark bar at the bottom of a bright or mixed slide indicates a taskbar
-    if float(np.mean(gray_bot)) < 55.0 and float(np.mean(cv2.cvtColor(img[: h - strip_h, :], cv2.COLOR_BGR2GRAY))) > 85.0:
-        bottom = min(bottom, h - int(h * 0.045))
+    dark_frac_bot = float(np.mean(gray_bot < 50))
+    taskbar_ocr = bool(re.search(r"\bsearch\b.*\beng\b|\d{1,2}:\d{2}\s*\d{2}-\d{2}-\d{4}|\d{1,2}℃|\d{1,2}°c", text_low, re.S))
+    if taskbar_ocr or (dark_frac_bot > 0.42 and float(np.mean(cv2.cvtColor(img[: h - strip_h, :], cv2.COLOR_BGR2GRAY))) > 85.0):
+        bottom = min(bottom, h - int(h * 0.048))
 
     # Detect Coursera fullscreen exit banner or browser tab/address bar at top
     if "to exit full screen" in text_low:
@@ -206,7 +236,7 @@ def filter_and_dedupe_slides(
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """Filter junk frames, merge build-up slides (keeping the final fullest one), and cap to max_slides.
 
-    Returns (kept_slides, rejected_log).
+    Returns (kept_slides, rejected_log). Each kept slide includes `keep_reason` explaining why it passed.
     """
     candidates: list[dict[str, Any]] = []
     rejected: list[dict[str, Any]] = []
@@ -216,7 +246,17 @@ def filter_and_dedupe_slides(
         if not keep:
             rejected.append({"filename": sl.get("filename"), "ts": sl.get("timestamp_start", 0), "reason": reason})
             continue
-        candidates.append(sl)
+        # Check centered pause overlay; drop it when another clean slide exists nearby
+        fpath = slides_dir / sl["filename"]
+        img_bgr = cv2.imread(str(fpath))
+        if img_bgr is not None and _has_center_pause_overlay(img_bgr):
+            sl_copy = dict(sl)
+            sl_copy["_pause_overlay"] = True
+            candidates.append(sl_copy)
+        else:
+            sl_copy = dict(sl)
+            sl_copy["_pause_overlay"] = False
+            candidates.append(sl_copy)
 
     # Group consecutive near-duplicate / build-up slides using pHash + OCR similarity,
     # keeping the fullest (longest OCR / latest) version from each group.
@@ -297,6 +337,23 @@ def filter_and_dedupe_slides(
             if s["filename"] not in chosen_names:
                 rejected.append({"filename": s.get("filename"), "ts": s.get("timestamp_start", 0), "reason": f"capped to top {max_slides} slides"})
         deduped = sorted(chosen, key=lambda x: x.get("timestamp_start", 0))
+
+    # Drop pause-overlay frames whenever at least one clean slide survives (or log explicitly if kept)
+    clean_candidates = [s for s in deduped if not s.get("_pause_overlay")]
+    for s in deduped:
+        if s.get("_pause_overlay"):
+            rejected.append({"filename": s.get("filename"), "ts": s.get("timestamp_start", 0), "reason": "pause button overlay"})
+    if clean_candidates:
+        deduped = clean_candidates
+
+    # Attach human-readable keep_reason to every kept slide
+    for s in deduped:
+        dur = max(0, int(s.get("timestamp_end", s.get("timestamp_start", 0))) - int(s.get("timestamp_start", 0)))
+        s["keep_reason"] = (
+            f"passed filter (no quiz/self-app/talking-head/pause overlay); "
+            f"dwell={dur}s; ocr={len(_ocr_text(s))} chars; final frame of group"
+        )
+        s.pop("_pause_overlay", None)
 
     # Optionally write cleanly cropped copies under slides/curated/
     if write_cropped and deduped:

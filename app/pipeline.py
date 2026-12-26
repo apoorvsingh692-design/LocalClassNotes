@@ -326,6 +326,19 @@ def process_session(
         sr = note_res.get("slide_report") or {}
         if sr:
             log(f"Slides curated: kept {sr.get('kept', 0)}/{sr.get('input', 0)}")
+            for kr in sr.get("kept_reasons", []):
+                log(f"  KEEP {kr['filename']}: {kr['reason']}")
+        if note_res.get("added_helpers"):
+            log(f"Added labelled missing helper(s): {note_res['added_helpers']}")
+        if not note_res.get("coverage_ok", True):
+            missing = note_res.get("missing_topics") or []
+            log(f"COVERAGE CHECK FAILED — missing: {', '.join(missing)}")
+            meta["coverage_ok"] = False
+            meta["missing_topics"] = missing
+        else:
+            meta["coverage_ok"] = True
+            meta["missing_topics"] = []
+        meta["slide_kept_reasons"] = sr.get("kept_reasons", [])
         suggested = (note_res.get("suggested_title") or "").strip()
         if suggested and suggested != title:
             title = suggested

@@ -953,15 +953,15 @@ function renderMd(md) {
     }
     if (inCode) { codeBuf.push(raw); continue; }
 
-    // Clickable Active Recall Q&A cards
-    const qMatch = line.trim().match(/^\*\*Q(\d+)\s*:\*\*\s*(.+)$/);
+    // Clickable Active Recall Q&A cards (handles both `**Q1:**` and `1. **Q1:**` / `- **A1:**`)
+    const qMatch = line.trim().match(/^(?:\d+\.\s+|[-*]\s+)?\*\*Q(\d+)\s*:\*\*\s*(.+)$/);
     if (qMatch) {
       closeList(); flushTable();
       if (pendingQ) { html += `<p><strong>Q${pendingQ.n}:</strong> ${inl(pendingQ.text)}</p>`; }
       pendingQ = { n: qMatch[1], text: qMatch[2] };
       continue;
     }
-    const aMatch = line.trim().match(/^\*\*A(\d+)\s*:\*\*\s*(.+)$/);
+    const aMatch = line.trim().match(/^(?:[-*]\s+)?\*\*A(\d+)\s*:\*\*\s*(.+)$/);
     if (aMatch && pendingQ) {
       html += `<details class="qa-card"><summary>Q${pendingQ.n}: ${inl(pendingQ.text)}</summary><div class="qa-ans">${inl(aMatch[2])}</div></details>`;
       pendingQ = null;
