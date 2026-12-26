@@ -123,10 +123,15 @@ def annotate_code(markdown: str) -> str:
         looks_python = not lang and re.search(r"^\s*(def |import |from \w+ import )", code, re.M)
         if lang not in ("python", "py") and not looks_python:
             continue
+        # Treat code containing "..." as an abbreviated lecture excerpt, not a syntax error
+        is_abbreviated = "..." in code
         try:
             blocks.append((match, ast.parse(code), None))
         except SyntaxError as exc:
-            blocks.append((match, None, f"syntax error on line {exc.lineno}"))
+            if is_abbreviated:
+                blocks.append((match, None, None))
+            else:
+                blocks.append((match, None, f"syntax error on line {exc.lineno}"))
 
     trees = [tree for _, tree, _ in blocks if tree is not None]
     # Names defined in any block count, because notes often build on earlier examples.

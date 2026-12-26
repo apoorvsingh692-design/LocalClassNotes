@@ -154,6 +154,119 @@ def _split_source(text: str, limit: int) -> list[str]:
     return parts
 
 
+def _escape_currency_dollars(text: str) -> str:
+    """Escape currency dollar signs (e.g. `($)`, `$1000's`, `$80,000`, `$100`) before math rendering.
+
+    Skips fenced code blocks, inline code, display math (`$$...$$`), and real LaTeX inline formulas.
+    """
+    stashed: list[str] = []
+
+    def _stash(m: re.Match[str]) -> str:
+        stashed.append(m.group(0))
+        return f"\x00CUR{len(stashed) - 1}\x00"
+
+    # Protect fenced code blocks, display math, and inline code
+    out = re.sub(r"```[\s\S]*?```", _stash, text)
+    out = re.sub(r"\$\$[\s\S]*?\$\$", _stash, out)
+    out = re.sub(r"`[^`\n]+`", _stash, out)
+
+    # Escape currency symbol in parentheses like `Price ($)`
+    out = re.sub(r"(?<!\\)\(\$\)", r"(\\$)", out)
+
+    # Escape `$` before comma-formatted amounts like `$80,000`, `$4,000`, `$1,000.50`
+    out = re.sub(r"(?<!\\)\$(\d{1,3}(?:,\d{3})+(?:\.\d+)?)(?![\w\\^_]*\$)", r"\\$\1", out)
+
+    # Escape `$` before amounts like `$1000's`, `$100`, `$100/sq ft`, `$100 per`, `$100.`
+    # Only when NOT part of an inline math span like `$0.1 \cdot d$`, `$0.1$`, or `$10 + 5$`.
+    def _esc_amt(m: re.Match[str]) -> str:
+        after = m.string[m.end():]
+        # If followed by a space and a math operator/backslash before any closing `$`, treat as math.
+        if re.match(r"^\s+(?:\\[a-zA-Z]+|[+\-*/=<>^_])", after):
+            return m.group(0)
+        return f"\\${m.group(1)}"
+
+    out = re.sub(
+        r"(?<!\\)\$(\d+(?:\.\d+)?)(?='s\b|[kKMB]\b|/\w|\s+(?:per|each|dollars?|USD|thousand|million|billion)\b|[.,;:!?)]?(?:\s|$))",
+        _esc_amt,
+        out,
+    )
+
+    for i, raw in enumerate(stashed):
+        out = out.replace(f"\x00CUR{i}\x00", raw)
+    return out
+
+
+_TIMING_VALUE_RE = re.compile(
+    r"(?P<num>\d+(?:\.\d+)?)\s*(?:ms|msec|milliseconds?|secs?|seconds?|µs|us|microseconds?|ns|nanoseconds?)\b",
+    re.I,
+)
+
+
+def _strip_ungrounded_timings(prose: str, vlm_data: dict[str, Any] | None) -> tuple[str, list[str]]:
+    """Remove any timing numbers in prose that do not appear in the slide's captured output.
+
+    Preserves fenced code blocks and valid timings that match the captured output.
+    """
+    allowed_nums: set[str] = set()
+    if isinstance(vlm_data, dict):
+        sources: list[str] = [str(x) for x in (vlm_data.get("output") or [])]
+        for cb in vlm_data.get("code_blocks") or []:
+            if isinstance(cb, dict) and cb.get("output"):
+                sources.append(str(cb["output"]))
+        for s in sources:
+            for nm in re.findall(r"\d+(?:\.\d+)?", s):
+                allowed_nums.add(nm)
+                # Normalize trailing zeros for float comparison
+                try:
+                    allowed_nums.add(f"{float(nm):.6f}".rstrip("0").rstrip("."))
+                except ValueError:
+                    pass
+
+    removed: list[str] = []
+
+    def _is_allowed(num_str: str) -> bool:
+        if num_str in allowed_nums:
+            return True
+        try:
+            norm = f"{float(num_str):.6f}".rstrip("0").rstrip(".")
+            return norm in allowed_nums
+        except ValueError:
+            return False
+
+    def _clean_paragraph(para: str) -> str:
+        # Leave code blocks, tables, headings, and image links untouched
+        s = para.strip()
+        if not s or s.startswith(("```", "|", "#", "![", ">")):
+            return para
+        sentences = re.split(r"(?<=[.!?])\s+", para)
+        kept_sents: list[str] = []
+        for sent in sentences:
+            bad = [m.group(0) for m in _TIMING_VALUE_RE.finditer(sent) if not _is_allowed(m.group("num"))]
+            if not bad:
+                kept_sents.append(sent)
+                continue
+            # Try removing just the ungrounded comparison clause first (e.g. ", compared to 484.7167 milliseconds ...")
+            trimmed = re.sub(
+                r",?\s*(?:compared to|versus|vs\.?|instead of|rather than|while the .*?took)\s+.*?(?:"
+                + r"|".join(re.escape(b) for b in bad)
+                + r").*?(?=[.!?](?:\s|$)|$)",
+                "",
+                sent,
+                flags=re.I,
+            )
+            still_bad = [m.group(0) for m in _TIMING_VALUE_RE.finditer(trimmed) if not _is_allowed(m.group("num"))]
+            if trimmed != sent and not still_bad and trimmed.strip():
+                kept_sents.append(trimmed.strip())
+                removed.extend(bad)
+            else:
+                removed.extend(bad)
+        return " ".join(kept_sents)
+
+    paras = prose.split("\n\n")
+    cleaned_paras = [p for p in (_clean_paragraph(p) for p in paras) if p.strip()]
+    return "\n\n".join(cleaned_paras), removed
+
+
 def _normalize_latex(text: str) -> str:
     """Clean stray wrappers, normalize plot fences, slide links, and LaTeX for KaTeX."""
     # Never leave prose trapped inside ```markdown ... ``` fenced blocks
@@ -173,6 +286,8 @@ def _normalize_latex(text: str) -> str:
     text = re.sub(r"\\\(\s*(.*?)\s*\\\)", lambda m: f"${m.group(1).strip()}$", text, flags=re.S)
     # Unwrap backticked inline math like `$w$` -> $w$ so KaTeX actually renders it
     text = re.sub(r"`(\$[^`\n]+\$)`", r"\1", text)
+    # Escape currency dollar signs before KaTeX rendering
+    text = _escape_currency_dollars(text)
     # Clean accidental double-blank lines
     text = re.sub(r"\n{3,}", "\n\n", text)
     return text
@@ -477,11 +592,13 @@ def _write_section(
         if topic.get("has_worked_example")
         else ""
     )
+    if len(section_source) > MAX_SOURCE_CHARS:
+        section_source = _extract_facts(topic["name"], section_source, model)
     user = (
         f"Write section `## {section_num}. {topic['name']}`.\n"
         f"{worked_hint}"
         f"Slides to explain in this section:\n{slide_list}\n\n"
-        f"SECTION SOURCE ({fmt_ts(topic['start_ts'])}-{fmt_ts(topic['end_ts'])}):\n---\n{section_source[:MAX_SOURCE_CHARS]}\n---\n"
+        f"SECTION SOURCE ({fmt_ts(topic['start_ts'])}-{fmt_ts(topic['end_ts'])}):\n---\n{section_source}\n---\n"
     )
     if extra_instructions.strip():
         user += f"\nAdditional focus: {extra_instructions.strip()}\n"
@@ -756,6 +873,532 @@ def generate_notes(
 
 # Long lectures are handled inside generate_notes; this name is kept for existing callers.
 generate_notes_hierarchical = generate_notes
+
+
+def _clean_reference_for_writer(vlm_obj: dict[str, Any] | None) -> str:
+    """Distill VLM JSON into clean reference data for the section writer.
+
+    Drops panel/column names, crossed_out noise, diagrams, unreadable items, and
+    branding/player text so the writer teaches the idea instead of describing the slide.
+    """
+    if not isinstance(vlm_obj, dict):
+        return "(no slide data)"
+    noise_re = re.compile(r"stanford\s*online|deeplearning|andrew\s*ng|coursera|last checkpoint", re.I)
+
+    def _keep_lines(items: Any) -> list[str]:
+        if not isinstance(items, list):
+            return []
+        out = []
+        for it in items:
+            s = str(it).strip()
+            if not s or noise_re.search(s):
+                continue
+            out.append(s)
+        return out
+
+    blocks: list[str] = []
+    text_items = _keep_lines(vlm_obj.get("text"))
+    if text_items:
+        blocks.append("Key facts:\n" + "\n".join(f"- {t}" for t in text_items))
+
+    # Include items inside columns WITHOUT leaking the panel headings as content
+    col_items: list[str] = []
+    for col in vlm_obj.get("columns") or []:
+        if isinstance(col, dict):
+            col_items.extend(_keep_lines(col.get("items")))
+    if col_items:
+        blocks.append("Additional items:\n" + "\n".join(f"- {t}" for t in col_items))
+
+    for tbl in vlm_obj.get("tables") or []:
+        if isinstance(tbl, dict) and tbl.get("headers"):
+            hdr = " | ".join(str(h) for h in tbl["headers"])
+            sep = " | ".join("---" for _ in tbl["headers"])
+            rows = [" | ".join(str(c) for c in r) for r in (tbl.get("rows") or [])]
+            blocks.append("Table:\n| " + hdr + " |\n| " + sep + " |\n" + "\n".join(f"| {r} |" for r in rows))
+
+    formulas = _keep_lines(vlm_obj.get("formulas"))
+    if formulas:
+        blocks.append("Formulas:\n" + "\n".join(f"- {f}" for f in formulas))
+
+    code = _keep_lines(vlm_obj.get("code"))
+    if code and not vlm_obj.get("code_blocks"):
+        blocks.append("Verbatim code (reference only; do NOT retype):\n```python\n" + "\n".join(code) + "\n```")
+
+    output = _keep_lines(vlm_obj.get("output"))
+    if output and not vlm_obj.get("code_blocks"):
+        blocks.append("Captured output from slide (show ONLY this output, never invent timings/results):\n```\n" + "\n".join(output) + "\n```")
+
+    return "\n\n".join(blocks) if blocks else "(no clean reference data)"
+
+
+_WRITER_SYSTEM = (
+    "Teach this idea to a student in short flowing paragraphs: start with the plain idea, "
+    "then any formula given in the source with what each symbol means, then one worked example "
+    "if the source provides one.\n"
+    "Strict rules:\n"
+    "- Do NOT write any section title or subheading (NO `##` headings, and NO headings like "
+    "'Plain Idea', 'Formula', 'What Each Symbol Means', 'Example', 'Intuition', or 'Summary'). "
+    "Write short paragraphs (and simple tables when useful) only — code adds the section title.\n"
+    "- Do NOT write, retype, alter, or merge code blocks. If CODE SNIPPETS lists tokens like "
+    "`[[CODE:1]]`, `[[CODE:2]]`, place each token on its own line right where your text refers "
+    "to that snippet. Never invent missing array elements where the source shows `...`.\n"
+    "- When the source gives weights/coefficients with units or real-world meanings, explain EACH "
+    "weight and the base/intercept value clearly (e.g., in a compact table or short sentences).\n"
+    "- Never invent program output or timings; mention only captured output if present.\n"
+    "- Never present a formula or symbol as a definition unless the source actually defines it. "
+    "If the source only names a symbol without defining it, say it is introduced without showing its formula here.\n"
+    "- Never claim `x_0` or `w_0` is a bias term unless the source explicitly says so; keep bias `b` separate.\n"
+    "- Don't describe the slide layout. Don't repeat earlier sections. "
+    "Never write out repeated steps; show the first two and the last.\n"
+    "- Use SLIDE REFERENCE for exact symbols, numbers, and formulas, and TRANSCRIPT for intuition.\n"
+    "- Flag any conflict between reference data and transcript with `> **Conflict:** ...`.\n"
+    "- Math in LaTeX: inline `$...$`, display `$$ ... $$`, never inside backticks.\n"
+    "- No image links, no plot blocks, no greetings or sign-offs."
+)
+
+_BANNED_SUBHEADING_RE = re.compile(
+    r"(?im)^#{2,4}\s*(?:\d+\.\s*)?"
+    r"(?:plain idea|formula|formulas|what each symbol means|symbols?|example|worked example|"
+    r"intuition|summary|key takeaway|notation|notation and formulas|overview)\s*:?\s*$"
+)
+
+
+def _strip_writer_headings_and_code(sec_md: str) -> str:
+    """Remove LLM-emitted section/filler headings and retyped code blocks.
+
+    Code owns section titles and verbatim slide code injection.
+    """
+    # Strip any fenced code blocks the writer emitted (verbatim code is injected by Python)
+    out = re.sub(r"```[^\n]*\n[\s\S]*?```", "", sec_md)
+    # Strip leading H1/H2 title if writer echoed it
+    out = re.sub(r"^\s*#{1,2}\s+[^\n]+\n+", "", out)
+    # Strip banned boilerplate subheadings like ### Plain Idea, ### What Each Symbol Means
+    out = _BANNED_SUBHEADING_RE.sub("", out)
+    out = re.sub(r"\n{3,}", "\n\n", out).strip()
+    return out
+
+
+def _extract_code_snippets(vlm_data: dict[str, Any] | None) -> list[dict[str, Any]]:
+    """Return separate code snippet dicts (`label`, `code`, `output`) without merging panels."""
+    if not isinstance(vlm_data, dict):
+        return []
+    blocks = vlm_data.get("code_blocks")
+    if isinstance(blocks, list) and blocks:
+        return [b for b in blocks if isinstance(b, dict) and (b.get("code") or "").strip()]
+    code_lines = [str(c).rstrip() for c in (vlm_data.get("code") or []) if str(c).strip()]
+    if not code_lines:
+        return []
+    out_lines = [str(o).rstrip() for o in (vlm_data.get("output") or []) if str(o).strip()]
+    return [{"label": "Slide code", "code": "\n".join(code_lines), "output": "\n".join(out_lines)}]
+
+
+def _inject_code_snippets(prose: str, snippets: list[dict[str, Any]]) -> str:
+    """Replace `[[CODE:k]]` placeholders with each snippet's own verbatim fenced block.
+
+    Any snippet the writer did not place is appended separately (never merged).
+    """
+    if not snippets:
+        return re.sub(r"\[\[CODE:\d+\]\]", "", prose).strip()
+
+    placed: set[int] = set()
+
+    def _render_snippet(snip: dict[str, Any]) -> str:
+        parts = []
+        label = (snip.get("label") or "").strip()
+        if label and label.lower() != "slide code":
+            parts.append(f"*{label}:*")
+        parts.append("```python\n" + snip["code"].rstrip() + "\n```")
+        if (snip.get("output") or "").strip():
+            parts.append("**Captured output:**\n\n```\n" + snip["output"].rstrip() + "\n```")
+        return "\n\n".join(parts)
+
+    def _repl(m: re.Match[str]) -> str:
+        k = int(m.group(1))
+        if 1 <= k <= len(snippets):
+            placed.add(k)
+            return "\n\n" + _render_snippet(snippets[k - 1]) + "\n\n"
+        return ""
+
+    out = re.sub(r"\[\[CODE:(\d+)\]\]", _repl, prose)
+    missing = [_render_snippet(snippets[k - 1]) for k in range(1, len(snippets) + 1) if k not in placed]
+    if missing:
+        out = out.rstrip() + "\n\n" + "\n\n".join(missing)
+    return re.sub(r"\n{3,}", "\n\n", out).strip()
+
+
+def _merge_vlm_pair_group(group: list[dict[str, Any]]) -> dict[str, Any]:
+    """Merge one or more consecutive paired slides into a single section unit.
+
+    Deduplicates reference fields, preserves every transcript line once in order,
+    and keeps the final slide image as the representative image for the group.
+    """
+    if len(group) == 1:
+        return dict(group[0])
+    last = group[-1]
+    merged_vlm: dict[str, Any] = {
+        "title": next(((p.get("vlm_data") or {}).get("title") for p in reversed(group) if isinstance(p.get("vlm_data"), dict) and (p.get("vlm_data") or {}).get("title")), ""),
+    }
+    for key in ("text", "crossed_out", "columns", "tables", "formulas", "code", "output", "diagrams", "unreadable"):
+        seen: set[str] = set()
+        items: list[Any] = []
+        for p in group:
+            v = p.get("vlm_data") or {}
+            if not isinstance(v, dict):
+                continue
+            for it in v.get(key) or []:
+                sig = json.dumps(it, sort_keys=True, ensure_ascii=False)
+                if sig not in seen:
+                    seen.add(sig)
+                    items.append(it)
+        merged_vlm[key] = items
+
+    tr_lines: list[dict[str, Any]] = []
+    tr_seen: set[tuple[Any, str]] = set()
+    for p in group:
+        for l in p.get("transcript_lines") or []:
+            sig = (l.get("start"), l.get("text", "").strip())
+            if sig not in tr_seen:
+                tr_seen.add(sig)
+                tr_lines.append(l)
+
+    return {
+        "slide_id": last.get("slide_id"),
+        "filename": last.get("filename"),
+        "merged_from": [p.get("filename") for p in group if p.get("filename")],
+        # Image caption & timestamp MUST come from the exact same representative slide as `filename`
+        "timestamp_start": last.get("timestamp_start", 0),
+        "timestamp_end": last.get("timestamp_end", last.get("timestamp_start", 0)),
+        "group_start": group[0].get("timestamp_start", 0),
+        "group_end": last.get("timestamp_end", last.get("timestamp_start", 0)),
+        "window_start": group[0].get("window_start", 0),
+        "window_end": last.get("window_end"),
+        "alignment_confidence": "estimated" if any(p.get("alignment_confidence") == "estimated" for p in group) else last.get("alignment_confidence", "unverified_shared_clock"),
+        "alignment_note": last.get("alignment_note", ""),
+        "vlm_valid": any(p.get("vlm_valid", True) for p in group),
+        "vlm_data": merged_vlm,
+        "transcript_lines": tr_lines,
+    }
+
+
+def _are_similar_vlm_slides(a: dict[str, Any], b: dict[str, Any]) -> bool:
+    """Deterministic fallback check: detect consecutive slides teaching the exact same content/code."""
+    va = a.get("vlm_data") if isinstance(a.get("vlm_data"), dict) else {}
+    vb = b.get("vlm_data") if isinstance(b.get("vlm_data"), dict) else {}
+    ca = {re.sub(r"\s+", "", str(c)) for c in (va.get("code") or []) if len(str(c).strip()) >= 8}
+    cb = {re.sub(r"\s+", "", str(c)) for c in (vb.get("code") or []) if len(str(c).strip()) >= 8}
+    if len(ca) >= 2 and len(cb) >= 2:
+        overlap = len(ca & cb) / min(len(ca), len(cb))
+        if overlap >= 0.70:
+            return True
+    ta = _clean_reference_for_writer(va).lower()
+    tb = _clean_reference_for_writer(vb).lower()
+    if len(ta) > 80 and len(tb) > 80 and difflib.SequenceMatcher(None, ta, tb).ratio() >= 0.65:
+        return True
+    return False
+
+
+def _plan_vlm_sections(paired: list[dict[str, Any]], model: str) -> list[dict[str, Any]]:
+    """Plan topic titles, merge consecutive sections that teach the same thing, and assign each example once."""
+    summary_lines = []
+    for i, p in enumerate(paired, start=1):
+        v = p.get("vlm_data") or {}
+        t = (v.get("title") or "").strip() if isinstance(v, dict) else ""
+        ref = _clean_reference_for_writer(v if isinstance(v, dict) else None)[:300].replace("\n", " ")
+        tr_head = " ".join(l["text"] for l in p.get("transcript_lines", [])[:2])[:180]
+        summary_lines.append(f"Slide {i}: slide_title={t!r} | ref={ref!r} | speech={tr_head!r}")
+
+    prompt = (
+        "Group consecutive slides that teach the SAME concept/code into one section (do NOT split one "
+        "idea across duplicate slides). Give each resulting section a clean topic title, and assign each "
+        "concrete worked example to ONE section only.\n"
+        f"Every slide index 1..{len(paired)} must appear ONCE in `source_indices`, in ascending order.\n"
+        'Reply strictly as JSON: {"sections":[{"topic_title":"...","source_indices":[1],"assigned_example":"brief label or empty"}]}.\n\n'
+        + "\n".join(summary_lines)
+    )
+    planned_groups: list[dict[str, Any]] = []
+    try:
+        raw, _ = _chat(model, "You plan concise textbook sections and merge duplicate slides.", prompt, temperature=0.0, num_predict=700, json_mode=True)
+        arr = json.loads(raw).get("sections") or []
+        used: set[int] = set()
+        for item in arr:
+            raw_idxs = item.get("source_indices") or ([item["section"]] if "section" in item else [])
+            idxs = sorted({int(x) for x in raw_idxs if 1 <= int(x) <= len(paired) and int(x) not in used})
+            if not idxs:
+                continue
+            # Enforce strictly contiguous runs: split any non-contiguous group like [5, 7] into [5] and [7]
+            runs: list[list[int]] = [[idxs[0]]]
+            for n in idxs[1:]:
+                if n == runs[-1][-1] + 1:
+                    runs[-1].append(n)
+                else:
+                    runs.append([n])
+            for run_i, run in enumerate(runs):
+                used.update(run)
+                planned_groups.append({
+                    "topic_title": str(item.get("topic_title") or f"Section {len(planned_groups) + 1}").strip(),
+                    "source_indices": run,
+                    "assigned_example": str(item.get("assigned_example") or "").strip() if run_i == 0 else "",
+                })
+        # Ensure no slide index is dropped
+        for i in range(1, len(paired) + 1):
+            if i not in used:
+                planned_groups.append({"topic_title": f"Section {len(planned_groups) + 1}", "source_indices": [i], "assigned_example": ""})
+        planned_groups.sort(key=lambda g: g["source_indices"][0])
+    except Exception:
+        planned_groups = [{"topic_title": f"Section {i + 1}", "source_indices": [i + 1], "assigned_example": ""} for i in range(len(paired))]
+
+    # Deterministic safety pass: merge consecutive groups whose representative slides are clearly identical
+    merged: list[dict[str, Any]] = []
+    for g in planned_groups:
+        if merged:
+            prev_last = paired[merged[-1]["source_indices"][-1] - 1]
+            curr_first = paired[g["source_indices"][0] - 1]
+            if _are_similar_vlm_slides(prev_last, curr_first):
+                merged[-1]["source_indices"].extend(g["source_indices"])
+                if not merged[-1]["assigned_example"] and g["assigned_example"]:
+                    merged[-1]["assigned_example"] = g["assigned_example"]
+                continue
+        merged.append(g)
+
+    for idx, g in enumerate(merged, start=1):
+        g["section"] = idx
+    return merged
+
+
+def _build_vlm_section_prompt(
+    idx: int,
+    plan: dict[str, Any],
+    pair: dict[str, Any],
+    earlier_titles: list[str],
+    extra_instructions: str = "",
+) -> str:
+    ref_text = _clean_reference_for_writer(pair.get("vlm_data") if isinstance(pair.get("vlm_data"), dict) else None)
+    snippets = _extract_code_snippets(pair.get("vlm_data") if isinstance(pair.get("vlm_data"), dict) else None)
+    snip_block = ""
+    if snippets:
+        lines = []
+        for k, sn in enumerate(snippets, 1):
+            lines.append(f"[[CODE:{k}]] — {sn.get('label', f'Snippet {k}')}:\n{sn['code'].rstrip()}")
+            if (sn.get("output") or "").strip():
+                lines.append(f"(Captured output for [[CODE:{k}]]: {sn['output'].rstrip()})")
+        snip_block = (
+            "\nCODE SNIPPETS (place each `[[CODE:k]]` token on its own line right where your text refers to it; "
+            "do NOT retype or merge them):\n" + "\n\n".join(lines) + "\n"
+        )
+    tr_text = "\n".join(
+        f"[{fmt_ts(l.get('aligned_ts', l['start']))}] {l['text']}" for l in pair.get("transcript_lines", [])
+    ) or "(No speech matched this window.)"
+    earlier_str = ", ".join(earlier_titles) if earlier_titles else "(none yet)"
+    ex_line = f"Assigned example for this section: {plan['assigned_example']}\n" if plan.get("assigned_example") else ""
+    prompt = (
+        f"Write the body paragraphs for section `## {idx}. {plan['topic_title']}` (do NOT repeat the heading).\n"
+        f"{ex_line}"
+        f"Already covered in earlier sections (do NOT repeat): {earlier_str}\n\n"
+        f"SLIDE REFERENCE (use for exact symbols, numbers, formulas, captured output):\n{ref_text}\n"
+        f"{snip_block}\n"
+        f"TRANSCRIPT:\n{tr_text}\n"
+    )
+    if extra_instructions.strip():
+        prompt += f"\nAdditional focus: {extra_instructions.strip()}\n"
+    return prompt
+
+
+def _write_quiz_from_notes(notes_body: str, model: str) -> str:
+    """Final pass: generate a concise Quick Check quiz using ONLY what the finished notes teach."""
+    prompt = (
+        "Write a `## Quick Check` quiz of 3 to 4 questions answered ONLY by the NOTES below.\n"
+        "Format EXACTLY as (no list numbers, no bullets):\n"
+        "**Q1:** <question>\n"
+        "**A1:** <answer>\n\n"
+        "**Q2:** <question>\n"
+        "**A2:** <answer>\n\n"
+        f"NOTES:\n{notes_body[:MAX_SOURCE_CHARS]}"
+    )
+    try:
+        quiz, _ = _chat(model, "You write concise source-only quiz questions.", prompt, temperature=0.1, num_predict=650)
+        quiz = _normalize_latex(quiz)
+        quiz = re.sub(r"(?m)^(?:\d+\.\s+|[-*]\s+)+\*\*(Q\d+:)\*\*", r"**\1**", quiz)
+        quiz = re.sub(r"(?m)^(?:\d+\.\s+|[-*]\s+)+\*\*(A\d+:)\*\*", r"**\1**", quiz)
+        q_idx = 0
+        out_lines = []
+        for line in quiz.splitlines():
+            qm = re.match(r"^\*\*Q\d+\s*:\*\*\s*(.+)$", line.strip())
+            am = re.match(r"^\*\*A\d+\s*:\*\*\s*(.+)$", line.strip())
+            if qm:
+                q_idx += 1
+                out_lines.append(f"**Q{q_idx}:** {qm.group(1).strip()}")
+            elif am and q_idx > 0:
+                out_lines.append(f"**A{q_idx}:** {am.group(1).strip()}")
+        return "## Quick Check\n\n" + "\n\n".join(out_lines) if q_idx else ""
+    except Exception:
+        return ""
+
+
+def generate_notes_vlm(
+    title: str,
+    transcript: list[dict[str, Any]],
+    slides: list[dict[str, Any]],
+    model: str | None = None,
+    vlm_model: str | None = None,
+    extra_instructions: str = "",
+    slides_dir: Path | None = None,
+    session_dir: Path | None = None,
+    has_original_audio: bool = True,
+    log: Any = None,
+) -> dict[str, Any]:
+    """VLM-first pipeline:
+
+    Slides -> filter & crop -> VLM structured JSON (save + unload) ->
+    pair with cleaned transcript by timestamp (each line counted once) ->
+    LLM writes 1 section per pair (saving exact input & output per section) ->
+    inline slide images beside matching section.
+    """
+    from app.vlm_extractor import (
+        DEFAULT_VLM_MODEL,
+        clean_transcript,
+        collapse_pause_gaps,
+        extract_slides_batch,
+        pair_slides_with_transcript,
+        unload_model,
+    )
+
+    ensure_ollama_running()
+    chosen_llm = pick_model(model)
+    chosen_vlm = (vlm_model or os.environ.get("OLLAMA_VLM_MODEL") or DEFAULT_VLM_MODEL).strip()
+
+    # 1) Filter & crop slides
+    slide_report: dict[str, Any] = {"input": len(slides), "kept": 0, "kept_reasons": [], "rejected": []}
+    if slides_dir is not None and slides_dir.is_dir():
+        curated_slides, rejected = filter_and_dedupe_slides(slides, slides_dir, max_slides=10, write_cropped=True)
+        slide_report["rejected"] = rejected
+    else:
+        curated_slides = sorted(_distinct_slides(slides), key=lambda s: s.get("timestamp_start", 0))[:10]
+    slide_report["kept"] = len(curated_slides)
+    slide_report["kept_reasons"] = [
+        {"filename": s.get("filename"), "ts": s.get("timestamp_start", 0), "reason": s.get("keep_reason", "")}
+        for s in curated_slides
+    ]
+
+    # 2) Run VLM on curated slides, save JSON, unload VLM
+    sdir = session_dir or (slides_dir.parent if slides_dir else None)
+    vlm_cache = (sdir / "slides_vlm.json") if sdir else None
+    vlm_slides: list[dict[str, Any]] = []
+    if slides_dir is not None and slides_dir.is_dir() and curated_slides:
+        vlm_slides = extract_slides_batch(
+            curated_slides, slides_dir, out_json=vlm_cache, model=chosen_vlm, log=log
+        )
+    else:
+        vlm_slides = curated_slides
+    unload_model(chosen_vlm)
+
+    # 3) Clean Whisper hallucinations; estimate timing only when original audio is missing
+    clean_tr, removed_hall = clean_transcript(transcript)
+    max_slide_ts = max((s.get("timestamp_end", s.get("timestamp_start", 0)) for s in vlm_slides), default=0)
+    max_tr_ts = max((s.get("end", s.get("start", 0)) for s in clean_tr), default=0)
+    needs_estimate = (not has_original_audio) and max_slide_ts > 0 and max_tr_ts > max_slide_ts * 1.35
+    aligned_tr = collapse_pause_gaps(clean_tr) if needs_estimate else clean_tr
+
+    paired = pair_slides_with_transcript(vlm_slides, aligned_tr, use_build_up_end=True)
+    if sdir:
+        (sdir / "slides_paired.json").write_text(json.dumps(paired, indent=2, ensure_ascii=False), encoding="utf-8")
+
+    # 4) Plan all sections first (topic titles + assigned examples), then write 1 section per pair
+    sections_dir = (sdir / "sections") if sdir else None
+    if sections_dir:
+        sections_dir.mkdir(parents=True, exist_ok=True)
+
+    section_plans = _plan_vlm_sections(paired, chosen_llm)
+    earlier_titles: list[str] = []
+    section_mds: list[str] = []
+    section_index: list[dict[str, Any]] = []
+
+    for idx, plan in enumerate(section_plans, start=1):
+        group_idxs = plan.get("source_indices") or [idx]
+        pair = _merge_vlm_pair_group([paired[i - 1] for i in group_idxs if 1 <= i <= len(paired)])
+        tr_lines = pair.get("transcript_lines", [])
+        tr_joined = "\n".join(f"[{fmt_ts(l.get('aligned_ts', l['start']))}] {l['text']}" for l in tr_lines)
+        # Never truncate long slide transcripts — condense every chunk via _extract_facts so every line is sent.
+        if len(tr_joined) > MAX_SOURCE_CHARS:
+            tr_joined = _extract_facts(plan["topic_title"], tr_joined, chosen_llm)
+            pair_for_prompt = dict(pair)
+            pair_for_prompt["transcript_lines"] = [{"start": pair["timestamp_start"], "aligned_ts": pair["timestamp_start"], "text": tr_joined}]
+        else:
+            pair_for_prompt = pair
+
+        user_prompt = _build_vlm_section_prompt(idx, plan, pair_for_prompt, earlier_titles, extra_instructions=extra_instructions)
+        sec_md, _ = _chat(chosen_llm, _WRITER_SYSTEM, user_prompt, temperature=0.2, num_predict=1200)
+        sec_md = re.sub(r"^```(?:markdown|md)\s*", "", sec_md)
+        if sec_md.count("```") % 2:
+            sec_md = re.sub(r"\s*```$", "", sec_md).strip()
+        # Code owns the section title, slide directly underneath it, and verbatim per-panel code injection
+        cleaned_prose = _clean_notes(_normalize_latex(_strip_writer_headings_and_code(sec_md)))
+        cleaned_prose, _removed_timings = _strip_ungrounded_timings(cleaned_prose, pair.get("vlm_data"))
+        snippets = _extract_code_snippets(pair.get("vlm_data"))
+        cleaned_prose = _inject_code_snippets(cleaned_prose, snippets)
+
+        parts_sec = [f"## {idx}. {plan['topic_title']}"]
+        if pair.get("filename"):
+            parts_sec.append(f"![Slide at {fmt_ts(pair['timestamp_start'])}](slide:{pair['filename']})")
+        if cleaned_prose:
+            parts_sec.append(cleaned_prose)
+        sec_md = "\n\n".join(parts_sec)
+
+        if sections_dir:
+            in_path = sections_dir / f"section_{idx:02d}_input.txt"
+            out_path = sections_dir / f"section_{idx:02d}_output.md"
+            in_path.write_text(f"=== SYSTEM ===\n{_WRITER_SYSTEM}\n\n=== USER ===\n{user_prompt}\n", encoding="utf-8")
+            out_path.write_text(sec_md + "\n", encoding="utf-8")
+            section_index.append({
+                "section": idx,
+                "topic_title": plan["topic_title"],
+                "assigned_example": plan.get("assigned_example", ""),
+                "slide": pair.get("filename"),
+                "alignment_confidence": pair["alignment_confidence"],
+                "input_file": in_path.name,
+                "output_file": out_path.name,
+                "transcript_lines": len(tr_lines),
+            })
+        earlier_titles.append(plan["topic_title"])
+        section_mds.append(sec_md)
+
+    if sections_dir:
+        (sections_dir / "index.json").write_text(json.dumps(section_index, indent=2, ensure_ascii=False), encoding="utf-8")
+
+    # 5) Title + brief body + final quiz pass (using ONLY what the notes teach)
+    final_title = title
+    if _is_generic_title(title) and section_plans:
+        final_title = section_plans[0]["topic_title"]
+
+    body = "\n\n".join(section_mds)
+    quiz_md = _write_quiz_from_notes(body, chosen_llm)
+    top_parts = [f"# {final_title}"]
+    if paired and paired[0].get("alignment_confidence") == "estimated":
+        top_parts.append("> **Timing note:** Transcript alignment in these notes is an estimate (original audio was missing); verify exact timings against each slide image.")
+    top_parts.append(body)
+    if quiz_md:
+        top_parts.append(quiz_md)
+    full_md = "\n\n".join(top_parts)
+    full_md, arithmetic_fixes = verify_arithmetic(full_md)
+    full_md, added_helpers = _add_missing_helpers(full_md)
+    full_md = annotate_code(full_md)
+    graph_log: list[str] = []
+    full_md = _add_graphs(full_md, chosen_llm, log_out=graph_log)
+
+    return {
+        "model": chosen_llm,
+        "vlm_model": chosen_vlm,
+        "pipeline": "vlm",
+        "ok": True,
+        "markdown": full_md,
+        "error": None,
+        "suggested_title": final_title,
+        "alignment_confidence": paired[0]["alignment_confidence"] if paired else "none",
+        "removed_hallucinations": removed_hall,
+        "arithmetic_fixes": arithmetic_fixes,
+        "added_helpers": added_helpers,
+        "graph_log": graph_log,
+        "slide_report": slide_report,
+    }
 
 
 def extract_anki_cards(markdown: str) -> list[dict[str, str]]:

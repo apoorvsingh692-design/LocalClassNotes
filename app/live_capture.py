@@ -253,21 +253,18 @@ class LiveSessionRecorder:
             wf.setsampwidth(2)
             wf.setframerate(sys_rate)
 
-            silence = b"\x00\x00" * chunk
             while not self._stop.is_set():
                 if self._paused.is_set():
+                    # Discard audio while paused without writing silence or double-sleeping,
+                    # so audio.wav stays locked to the exact same clock as slide timestamps.
                     try:
-                        sys_stream.read(chunk, exception_on_overflow=False)
-                        if mic_stream is not None:
-                            try:
-                                if mic_stream.get_read_available() >= chunk:
-                                    mic_stream.read(chunk, exception_on_overflow=False)
-                            except Exception:
-                                pass
+                        if sys_stream.get_read_available() >= chunk:
+                            sys_stream.read(chunk, exception_on_overflow=False)
+                        if mic_stream is not None and mic_stream.get_read_available() >= chunk:
+                            mic_stream.read(chunk, exception_on_overflow=False)
                     except Exception:
                         pass
-                    wf.writeframes(silence[: chunk * 2])
-                    time.sleep(chunk / max(sys_rate, 1))
+                    time.sleep(0.02)
                     continue
                 try:
                     sys_data = sys_stream.read(chunk, exception_on_overflow=False)

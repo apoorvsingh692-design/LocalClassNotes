@@ -34,6 +34,21 @@ class NotesQuality(unittest.TestCase):
         sent = "".join(seen)
         self.assertTrue(all(f"marker{i} " in sent for i in range(100)))
 
+    def test_vlm_long_lecture_sends_every_part(self):
+        seen = []
+        def fake(model, system, user, **kw):
+            seen.append(user)
+            return ('{"graphs":[]}' if kw.get("json_mode") else "- fact"), False
+        tr = [{"start": i, "end": i + 1, "text": f"vmarker{i} " + "y" * 500} for i in range(100)]
+        slides = [{"slide_id": 1, "filename": "s1.jpg", "timestamp_start": 0, "timestamp_end": 120,
+                   "vlm_data": {"title": "Dense Slide"}}]
+        with patch.object(ng, "_chat", fake), patch.object(ng, "ensure_ollama_running"), \
+             patch.object(ng, "pick_model", return_value="m"), \
+             patch("app.vlm_extractor.unload_model"):
+            self.assertTrue(ng.generate_notes_vlm("t", tr, slides)["ok"])
+        sent = "".join(seen)
+        self.assertTrue(all(f"vmarker{i} " in sent for i in range(100)))
+
     def test_review_applies_only_exact_fixes(self):
         reply = json.dumps({"fixes": [{"find": "derivative is 2/m", "replace": "derivative is 1/m"},
                                       {"find": "not in the draft", "replace": "x"}]})
@@ -46,6 +61,34 @@ class NotesQuality(unittest.TestCase):
         self.assertIn("compute_cost", annotate_code(bad).split("Check this code")[1])
         good = "```python\ndef f(a):\n    return len(a)\nf([1])\n```"
         self.assertEqual(annotate_code(good), good)
+        abbrev = "```python\nw = np.array([0.5, 1.3, ... 3.4])\n```"
+        self.assertNotIn("syntax error", annotate_code(abbrev).lower())
+
+    def test_escape_currency_dollars(self):
+        table = "| Size (feet²) | Price ($) in $1000's |"
+        esc_tbl = ng._escape_currency_dollars(table)
+        self.assertIn(r"Price (\$)", esc_tbl)
+        self.assertIn(r"\$1000's", esc_tbl)
+
+        prose = "Base price is $80,000. Each sq ft adds $100, bedroom adds $4,000, age drops $2,000."
+        esc_prose = ng._escape_currency_dollars(prose)
+        for amt in (r"\$80,000", r"\$100", r"\$4,000", r"\$2,000"):
+            self.assertIn(amt, esc_prose)
+
+        math = "Model $f_{w,b}(x) = 0.1x_1 + 4x_2 - 2x_4 + 80$ with $0.1 \\cdot d$, $b = 80$, and $$J(\\bar{w}, b)$$."
+        self.assertEqual(ng._escape_currency_dollars(math), math)
+
+    def test_strip_ungrounded_timings(self):
+        vlm = {"output": ["np.dot(a, b) = 249825.0234", "Vectorized version duration: 0.4847 ms"]}
+        prose = (
+            "The vectorized version took only 0.4847 milliseconds, compared to 484.7167 milliseconds for the loop-based implementation. "
+            "This demonstrates the power of vectorization."
+        )
+        cleaned, removed = ng._strip_ungrounded_timings(prose, vlm)
+        self.assertIn("0.4847 milliseconds", cleaned)
+        self.assertNotIn("484.7167", cleaned)
+        self.assertIn("484.7167 milliseconds", removed)
+        self.assertIn("power of vectorization", cleaned)
 
     def test_combined_guide_order_and_headings(self):
         root = Path(tempfile.mkdtemp())

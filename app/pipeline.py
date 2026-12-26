@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from app.categories import build_combined_category_notes, classify_category, is_class_or_meeting
-from app.notes_generator import fmt_ts, generate_notes, unload_ollama_models, generate_notes_hierarchical
+from app.notes_generator import fmt_ts, generate_notes, generate_notes_hierarchical, generate_notes_vlm, unload_ollama_models, generate_notes_hierarchical
 from app.slide_selector import filter_extracted_slides_dir
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
@@ -309,13 +309,26 @@ def process_session(
         else:
             extra = f"Focus area / subject: {clean_preset}. Preserve domain-specific terminology and equations accurately."
 
-    log("Step 4/4: Generating structured study notes with local Ollama...")
-    note_res = generate_notes_hierarchical(
-        title, transcript, slides,
-        model=ollama_model,
-        extra_instructions=extra,
-        slides_dir=session_dir / "slides",
-    )
+    pipeline_mode = os.environ.get("LCN_PIPELINE", "vlm").strip().lower()
+    log(f"Step 4/4: Generating structured study notes (pipeline={pipeline_mode})...")
+    if pipeline_mode == "legacy":
+        note_res = generate_notes_hierarchical(
+            title, transcript, slides,
+            model=ollama_model,
+            extra_instructions=extra,
+            slides_dir=session_dir / "slides",
+        )
+    else:
+        has_audio = bool(media_path and media_path.exists() and media_path.stat().st_size > 1000)
+        note_res = generate_notes_vlm(
+            title, transcript, slides,
+            model=ollama_model,
+            extra_instructions=extra,
+            slides_dir=session_dir / "slides",
+            session_dir=session_dir,
+            has_original_audio=has_audio,
+            log=log,
+        )
     (session_dir / "notes.md").write_text(note_res["markdown"], encoding="utf-8")
     if note_res["ok"]:
         log(f"Notes generated using Ollama model: {note_res['model']}")
